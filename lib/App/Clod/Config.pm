@@ -3,6 +3,7 @@ package App::Clod::Config;
 # ABSTRACT: The schema of the clod.conf hash, and its validation
 
 use 5.040;
+no autovivification;
 use warnings FATAL => 'all';
 use re '/aasx';
 use Clone      ();
@@ -49,6 +50,19 @@ our %SCHEMA = (
             },
             anyOf => [ { required => ['trusted_header'] }, { required => [qw{user password_sha256}] } ],
         ),
+        secrets      => list_of( { type => 'string', minLength => 1 } ),
+        github_oauth => {
+            type                 => 'object',
+            nullable             => 1,
+            default              => undef,
+            additionalProperties => 0,
+            required             => [qw{client_id client_secret}],
+            properties           => {
+                client_id     => { type => 'string', minLength => 1 },
+                client_secret => { type => 'string', minLength => 1 },
+            },
+        },
+        session_max_age  => { type => 'integer', minimum => 60, default => 3600 },
         spokes           => list_of($REPO),
         spoke_orgs       => list_of($LOGIN),
         tool_spokes      => list_of($REPO),
@@ -139,6 +153,7 @@ sub validate ($raw) {
     die join( "\n", 'The configuration is not valid:', map { "  $_" } @errors ) . "\n"                                     if @errors;
     die "The configuration names no spokes and no spoke_orgs\n"                                                            if !@{ $config->{spokes} } && !@{ $config->{spoke_orgs} };
     die "create_repos needs spoke_orgs, because a repository is made in one of them, so that the sweep keeps it a spoke\n" if $config->{create_repos} && !@{ $config->{spoke_orgs} };
+    die "github_oauth needs secrets, because the session cookie must be signed with a key that nobody can guess\n"         if $config->{github_oauth} && !@{ $config->{secrets} };
 
     $config = Clone::clone($config);
     $config->{minion}            //= "sqlite:$config->{workspace}/minion.db";
@@ -156,6 +171,20 @@ sub validate ($raw) {
     App::Clod::Harness::default_config( $config->{harness} );
     return $config;
 }
+
+=func uses_github
+
+C<($config)>.  True when a person logs in to the page with GitHub, and so the
+login of a request is a GitHub login: C<github_oauth> is set, and
+C<auth> has no C<trusted_header>, which wins.
+
+Returns Bool.
+
+    my $github = App::Clod::Config::uses_github($config);
+
+=cut
+
+sub uses_github ($config) { return !!( $config->{github_oauth} && !$config->{auth}{trusted_header} ) }
 
 1;
 
@@ -206,7 +235,43 @@ The directory for the Minion database, the clones and the worktrees.  Required.
 Either C<< { trusted_header => 'X-Remote-User' } >>, for a proxy that does the
 authentication, or C<< { user => ..., password_sha256 => ...  } >> for HTTP
 basic authentication.  C<password_sha256> is the SHA-256 of the password in
-lowercase hex, as C<Digest::SHA::sha256_hex> gives it.  Required.
+lowercase hex, as C<Digest::SHA::sha256_hex> gives it.  Required.  Basic
+authentication is the fallback when C<github_oauth> is unset, and
+C<trusted_header> wins over the login with GitHub.  See L</github_oauth>.
+
+=item github_oauth
+
+C<< { client_id => ..., client_secret => ... } >>.  Turns on the login with
+GitHub: a visit without a session goes to F</login>, and the viewer is the
+GitHub login in the session.  Default none, and then C<auth> decides, as it
+always did.  C<trusted_header> wins when it is set.  The configuration dies
+when this is set and C<secrets> is empty.
+
+The key pair is that of a GitHub OAuth App, not of a GitHub App, because a
+GitHub App gives tokens that expire, and the bot keeps no user token.  The
+OAuth App needs the callback URL C<https://$domain/login/github/callback>,
+where C<$domain> is the domain of the hub.  The login asks for no scope, because
+the check of an organization uses the token of the bot, C<GH_TOKEN>, and not
+that of the person.  So C<read:org> is not needed.
+
+A login in C<authorized_users> may come in, and so may a member of an
+organization of C<owners>.  GitHub answers that with
+C<GET /orgs/$org/members/$login>.  Anyone else gets a 403 page that names their
+login.  F</login> names the lists that apply.
+
+=item secrets
+
+A list of non-empty strings, for L<Mojolicious/secrets>: the first one signs
+the session cookie, and the others still verify one, so a key can be rotated.
+Default none.  Needed with C<github_oauth>, because without it Mojolicious
+signs with the name of the application, which anyone can guess.
+
+=item session_max_age
+
+The seconds that a login with GitHub lasts, at least 60.  Default 3600.  A
+session older than that goes back through GitHub, which asks again whether the
+person may still come in, so that a person who left the organization loses
+access.
 
 =item spokes
 

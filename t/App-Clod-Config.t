@@ -164,6 +164,24 @@ subtest conformance_cache => sub {
     is( App::Clod::Config::validate( { %minimal, conformance_cache => '/bogus/workspace-cache' } )->{conformance_cache}, '/bogus/workspace-cache', 'a directory beside it whose name only starts the same lives' );
 };
 
+subtest 'the login with GitHub' => sub {
+    my %oauth  = ( client_id => 'test-client', client_secret => 'test-client-secret' );
+    my $config = App::Clod::Config::validate( {%minimal} );
+    is( [ @$config{qw{secrets github_oauth session_max_age}} ], [ [], undef, 3600 ], 'no login with GitHub, no secrets, and an hour by default' );
+    ok( !App::Clod::Config::uses_github($config), 'and the page is not for a login with GitHub' );
+
+    my $on = App::Clod::Config::validate( { %minimal, github_oauth => {%oauth}, secrets => ['test-secret'], session_max_age => 120, auth => { user => 'admin', password_sha256 => $HASH } } );
+    is( [ @$on{qw{secrets github_oauth session_max_age}} ], [ ['test-secret'], \%oauth, 120 ], 'the keys are kept' );
+    ok( App::Clod::Config::uses_github($on),                                                      'and the page is for a login with GitHub' );
+    ok( !App::Clod::Config::uses_github( { %$on, auth => { trusted_header => 'X-Test-User' } } ), 'unless a trusted header wins' );
+
+    like( ( dies { App::Clod::Config::validate( { %minimal, github_oauth => {%oauth} } ) } ), qr/\Agithub_oauth\ needs\ secrets,/, 'github_oauth with no secrets dies' );
+    refused( { %minimal, github_oauth => { client_id => 'test-client' }, secrets => ['test-secret'] }, '/github_oauth/client_secret: Missing property.', 'a half of the key pair is refused' );
+    refused( { %minimal, github_oauth => { %oauth, scope => 'repo' }, secrets => ['test-secret'] },    '/github_oauth: Properties not allowed: scope.',  'and so is another key' );
+    refused( { %minimal, secrets => [q{}] },                                                           '/secrets/0: String is too short',                'an empty secret is refused' );
+    refused( { %minimal, session_max_age => 59 },                                                      '/session_max_age: 59 < minimum(60)',             'and so is a session of less than a minute' );
+};
+
 subtest 'keys that the schema does not name' => sub {
     refused( { %minimal, spoke  => ['Test-Org/one'] }, '/: Properties not allowed: spoke.', 'a misspelled key dies' );
     refused( { %minimal, claude => { modle     => 'm' } }, '/claude: Properties not allowed: modle.', 'and so does one inside a section' );

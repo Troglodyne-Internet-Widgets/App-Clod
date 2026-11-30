@@ -20,6 +20,7 @@ use YAML::XS         ();
 use App::Clod::Budget();
 use App::Clod::Claude();
 use App::Clod::CodeOwners();
+use App::Clod::Config();
 use App::Clod::Deps();
 use App::Clod::Evidence();
 use App::Clod::GitHub();
@@ -1625,8 +1626,11 @@ sub slug ($text) {
 
 C<($config, $who)>.  Whom a pull request that the hub opens is assigned to, so
 that it reaches somebody's notifications: C<$who>, the person who asked for
-it, if that login is in C<authorized_users>, else every one of them.  The
-login of the dashboard need not be one of GitHub.
+it.  With the login with GitHub, C<$who> is a GitHub login that GitHub
+vouched for, so it is the one, also for a member of an organization of
+C<owners> who is not in C<authorized_users>.  Otherwise the login of the
+dashboard need not be one of GitHub, so C<$who> is the one if it is in
+C<authorized_users>, and else every one of them.
 
 Returns a list of Str, the logins.
 
@@ -1635,6 +1639,7 @@ Returns a list of Str, the logins.
 =cut
 
 sub reviewers ( $config, $who ) {
+    return ($who) if defined $who && App::Clod::Config::uses_github($config);
     return authorized( $config, $who ) ? ($who) : @{ $config->{authorized_users} };
 }
 

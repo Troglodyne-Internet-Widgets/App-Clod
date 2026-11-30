@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en" data-bs-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clod: log in</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.8/css/bootstrap.min.css" integrity="sha512-2bBQCjcnw658Lho4nlXJcc6WkV/UxpE/sAokbXPxQNGqmNdQrWqtw26Ns9kFF/yG792pKR1Sx8/Y1Lf1XN4GKA==" crossorigin="anonymous" referrerpolicy="no-referrer">
+  <script>
+    if (window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.dataset.bsTheme = 'dark';
+  </script>
+</head>
+<body class="bg-body-tertiary">
+  <main class="container-sm py-5" style="max-width: 36rem">
+    <h1 class="h3 mb-4">Clod</h1>
+% if ($notice) {
+    <div class="alert alert-danger" role="alert" id="notice"><%= $notice %></div>
+% }
+    <p><a class="btn btn-dark" id="github-login" href="<%= url_for('/login/github') %>">Log in with GitHub</a></p>
+    <div id="who" class="text-body-secondary">
+% for my $org (@$orgs) {
+      <p class="mb-2">Only members of the organization <code><%= $org %></code> can log in here.</p>
+% }
+% if (@$users) {
+      <p class="mb-2">These users can log in too: <%= join ', ', @$users %>.</p>
+% }
+% if (!@$orgs && !@$users) {
+      <p class="mb-2">Nobody can log in here, because the configuration names no organization and no user.</p>
+% }
+    </div>
+  </main>
+</body>
+</html>
