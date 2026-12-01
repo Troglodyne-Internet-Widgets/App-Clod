@@ -666,7 +666,9 @@ sub waiting_job ( $minion, $id ) {
 =method work
 
 The last hundred items, each with its child jobs, and the issues assigned to
-the bot, marked with whether a job has them.
+the bot, marked with whether a job has them.  It reads the item jobs past the
+hundred only while an assigned issue has no job yet, so an assigned issue
+whose job is older than the table still shows that it has one.
 
 Returns Bool, what L<Mojolicious::Controller/render> returns: true when it
 rendered the JSON.
@@ -676,14 +678,22 @@ rendered the JSON.
 =cut
 
 sub work ($self) {
-    my $minion = $self->minion;
-    my $config = $self->clod_config;
+    my $minion   = $self->minion;
+    my $config   = $self->clod_config;
+    my $sweep    = App::Clod::Tasks::last_result( $minion, 'assigned_sweep' ) // {};
+    my $assigned = $sweep->{issues}                                           // [];
+    my %unfound  = map { ( App::Clod::Tasks::origin_of($_) => 1 ) } @$assigned;
     my ( @items, %has_job );
     my $jobs = $minion->jobs( { tasks => \@ITEM_TASKS } );
     while ( my $info = $jobs->next ) {
-        last if @items >= 100;
+        last if @items >= 100 && !%unfound;
         my $item = $info->{args}[0] // {};
-        $has_job{"$item->{repo}#$item->{number}"} = 1 if $item->{repo};
+        if ( $item->{repo} ) {
+            my $origin = App::Clod::Tasks::origin_of($item);
+            $has_job{$origin} = 1;
+            delete $unfound{$origin};
+        }
+        next if @items >= 100;
         my @children = map { local ($_) = $_; $self->child_job($_) } @{ $info->{notes}{children} // ( ref $info->{result} eq 'HASH' ? $info->{result}{children} : undef ) // [] };
         push @items,
           {
@@ -701,8 +711,7 @@ sub work ($self) {
             children => \@children,
           };
     }
-    my $sweep  = App::Clod::Tasks::last_result( $minion, 'assigned_sweep' ) // {};
-    my @queued = map { +{ %$_, has_job => $has_job{"$_->{repo}#$_->{number}"} ? 1 : 0 } } @{ $sweep->{issues} // [] };
+    my @queued = map { +{ %$_, has_job => $has_job{ App::Clod::Tasks::origin_of($_) } ? 1 : 0 } } @$assigned;
     return $self->render( json => { items => \@items, assigned => \@queued, swept_at => $sweep->{checked_at} } );
 }
 
