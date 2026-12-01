@@ -460,7 +460,10 @@ sub retry_after ( $job, $delay ) {
 
 C<($job, $config, %run)>.  Runs claude as L<App::Clod::Claude/run> does, with
 the L</system_text> of the job's task as C<system>, and writes its progress to
-the job notes.  The run writes its transcript to the L</evidence> of the
+the job notes.  For a task of C<%SPOKE_TASKS>, it first installs what the spoke
+in C<dir> needs, as L</spoke_deps> does, and the run gets that lib as its
+L<App::Clod::Claude/spoke_lib>.  A lib that the agent could change is noted,
+and the run goes on without it.  The run writes its transcript to the L</evidence> of the
 job, which starts with the directory, the prompt, and the argument list of
 claude, as L<App::Clod::Claude/command> builds it.  With telemetry
 configured, the run gets the L</telemetry_attributes> of the job.  Returns
@@ -479,6 +482,11 @@ sub run_claude ( $job, $config, %run ) {
     my $minion = $job->minion;
     return retry_after( $job, 600 ) if App::Clod::Budget::paused($minion);
     my $claude = claude($config);
+    if ( $SPOKE_TASKS{ $job->task } ) {
+        my $lib = eval { spoke_deps( $job, $config, $run{dir} ) };
+        log_note( $job, 'the run gets no lib of what the spoke needs: ' . ( split m{\n}, $@ )[0] ) if $@;
+        $claude->spoke_lib($lib)                                                                   if defined $lib;
+    }
     $claude->env( { %{ $claude->env }, OTEL_RESOURCE_ATTRIBUTES => telemetry_attributes( $job, $config->{otel} ) } ) if %{ $config->{otel} };
     my %args    = ( system => system_text( $config, $job->task ), %run );
     my $record  = evidence( $job, $config )->recorder( task => $job->task, dir => "$run{dir}", prompt => $run{prompt}, command => $claude->command(%args) );
@@ -3386,17 +3394,44 @@ failed, after it set the umask back.
 my $HARNESS_TITLE  = 'Meet the harness standards';
 my $LEFT_TO_CLAUDE = 'A claude run of the bot now works on what is left for a person.';
 
+=func spoke_deps
+
+C<($job, $config, $tree)>.  Installs what the spoke in C<$tree> needs to build
+and to run into C<harness_lib>, as L<App::Clod::Deps/install_needed> does, and
+returns that lib.  The job notes what it installed, and an install that fails,
+and the lib is still returned with what it has.  It makes C<harness_lib> with
+the umask of the caller.  These are CPAN modules only.  The system packages of
+a spoke go through L</packages_install>, which a person confirms.
+
+Returns Str or nothing: C<harness_lib>, or nothing when F<clod.conf> names
+none.  Dies before it installs anything when the agent could change the lib, as
+L<App::Clod::Spoke/exposed> says, because the worker runs what is in it.
+
+    my $lib = App::Clod::Tasks::spoke_deps( $job, $config, $tree );
+
+=cut
+
+sub spoke_deps ( $job, $config, $tree ) {
+    my $own = $config->{harness_lib} // return;
+    Mojo::File->new($own)->make_path;
+    my $why = App::Clod::Spoke::exposed( Mojo::File->new($own)->realpath->to_string );
+    die "Nothing is installed into $own, because $why\n" if defined $why;
+    my @installed = eval { App::Clod::Deps::install_needed( $own, $tree ) };
+    log_note( $job, 'could not install the prerequisites of the spoke into the harness lib: ' . ( split m{\n}, $@ )[0] ) if $@;
+    log_note( $job, "installed @installed into the harness lib" )                                                        if @installed;
+    return $own;
+}
+
 =func prerequisites_env
 
 C<($job, $config, $tree)>.  Installs what the spoke in C<$tree> needs into
-C<harness_lib>, as L<App::Clod::Deps/install_needed> does, and returns the
+C<harness_lib>, as L</spoke_deps> does, and returns the
 C<PERL5LIB> and C<PATH> that the hooks of the spoke need: those of the worker,
 then C<agent_lib>, then C<harness_lib>, each that exists.  So a commit of
 the bot runs the tests of a spoke whose modules the bot does not have, and its
 perlcritic finds the policies that the standards name, as in a claude run.
-The job notes what it installed, and an install that fails, and then the hooks
-run with what there is.  With neither lib, it installs nothing and returns
-nothing.
+The hooks run with what there is after an install that fails.  With neither
+lib, it installs nothing and returns nothing.
 
 The hooks, perltidy and perlcritic run as the worker with these paths.  So it
 makes C<harness_lib> with the umask of the caller, and dies before it installs
@@ -3412,19 +3447,14 @@ each a Str.  The list is empty with neither lib.
 =cut
 
 sub prerequisites_env ( $job, $config, $tree ) {
-    my $own = $config->{harness_lib};
-    Mojo::File->new($own)->make_path if defined $own;
+    Mojo::File->new( $config->{harness_lib} )->make_path if defined $config->{harness_lib};
     my @libs = grep { defined && -d } @$config{qw{agent_lib harness_lib}};
     return if !@libs;
     for my $lib (@libs) {
         my $why = App::Clod::Spoke::exposed( Mojo::File->new($lib)->realpath->to_string ) // next;
         die "The harness commit runs nothing from $lib, because $why\n";
     }
-    if ( defined $own ) {
-        my @installed = eval { App::Clod::Deps::install_needed( $own, $tree ) };
-        log_note( $job, 'could not install the prerequisites of the spoke into the harness lib: ' . ( split m{\n}, $@ )[0] ) if $@;
-        log_note( $job, "installed @installed into the harness lib" )                                                        if @installed;
-    }
+    spoke_deps( $job, $config, $tree );
     return (
         PERL5LIB => join( q{:}, grep { $_ ne q{} } $ENV{PERL5LIB} // q{}, map { "$_/lib/perl5" } @libs ),
         PATH     => join( q{:}, grep { $_ ne q{} } $ENV{PATH}     // q{}, map { "$_/bin" } @libs ),
