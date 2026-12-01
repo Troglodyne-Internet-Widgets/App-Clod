@@ -4251,10 +4251,20 @@ sub refresh_references ( $job, $config ) {
     return $job->finish( { checked_at => time, refreshed => $refreshed, errors => \%errors } );
 }
 
+# The items of the search $query over the repositories of $owner that are in
+# %$spoke, each with repo, its Owner/Name.
+my sub spoke_items ( $gh, $spoke, $owner, $query ) {
+    return [ grep { $spoke->{ $_->{repo} } } map { +{ %$_, repo => ( $_->{repository_url} // q{} ) =~ s{\A.*/repos/}{}r } } @{ $gh->search_issues("user:$owner $query") } ];
+}
+
 =func assigned_sweep
 
 Every fifteen minutes.  Lists the open issues and pull requests assigned to the
-bot in every spoke.
+bot in every spoke, for the Work tab, which shows those that have no job.  It
+makes one search for each owner of a spoke and keeps the items of the spokes,
+as L</activity_sweep> does.  Its result has C<checked_at>, C<issues>, and
+C<errors>, a hash of owner to error.  The issues of an owner that fails are
+not listed.
 
 Returns Bool, what C<finish> or C<fail> of L<Minion::Job> returns: true when Minion stored the new state of the job.
 
@@ -4264,12 +4274,13 @@ Returns Bool, what C<finish> or C<fail> of L<Minion::Job> returns: true when Min
 
 sub assigned_sweep ( $job, $config ) {
     prune_history( $job->minion, q{assigned_sweep} );
-    my $gh = github($config);
+    my $gh    = github($config);
+    my %spoke = map { $_ => 1 } @{ spokes( $job->minion, $config ) };
     my ( @issues, %errors );
-    for my $repo ( @{ spokes( $job->minion, $config ) } ) {
-        my $list = eval { $gh->assigned_issues( $repo, $config->{bot} ) };
-        if ( !$list ) { $errors{$repo} = $@; next }
-        push @issues, map { { repo => $repo, number => $_->{number}, title => $_->{title}, url => $_->{html_url}, is_pr => $_->{pull_request} ? 1 : 0, updated_at => $_->{updated_at} } } @$list;
+    for my $owner ( List::Util::uniq( map { ( split m{/} )[0] } sort keys %spoke ) ) {
+        my $list = eval { spoke_items( $gh, \%spoke, $owner, "is:open assignee:$config->{bot}" ) };
+        if ( !$list ) { $errors{$owner} = $@; next }
+        push @issues, map { { repo => $_->{repo}, number => $_->{number}, title => $_->{title}, url => $_->{html_url}, is_pr => $_->{pull_request} ? 1 : 0, updated_at => $_->{updated_at} } } @$list;
     }
     return $job->finish( { checked_at => time, issues => \@issues, errors => \%errors } );
 }
@@ -4312,7 +4323,7 @@ sub activity_sweep ( $job, $config ) {
                 $count{$what} =
                     $org{ fc $owner }
                   ? $gh->search_count("user:$owner is:public archived:false $query{$what}")
-                  : grep { $spoke{ ( $_->{repository_url} // q{} ) =~ s{\A.*/repos/}{}r } } @{ $gh->search_issues("user:$owner $query{$what}") };
+                  : scalar @{ spoke_items( $gh, \%spoke, $owner, $query{$what} ) };
             }
             1;
         };

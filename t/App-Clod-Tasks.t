@@ -2617,9 +2617,25 @@ subtest 'a branch that needs system packages' => sub {
 
 subtest assigned_sweep => sub {
     %state = ();
-    my $info = run_job('assigned_sweep');
-    is( scalar @{ $info->{result}{issues} }, 2,              'the assigned issues of each spoke are listed' );
-    is( $info->{result}{issues}[0]{repo},    'Test-Org/one', 'with their repo' );
+    my $item = sub ( $repo, $number, %more ) { return { number => $number, title => "Assigned $number", html_url => "https://test.test/$repo/$number", updated_at => 'today', repository_url => "https://api.test.test/repos/$repo", %more } };
+    $state{search_kinds} = { assigned => "is:open assignee:$BOT" };
+    $state{found}        = { assigned => [ $item->( 'Test-Org/one', 1 ), $item->( 'Test-Org/two', 2, pull_request => {} ), $item->( 'Test-Org/private', 3 ) ] };
+    my $swept = run_job('assigned_sweep')->{result};
+    is(
+        $swept->{issues},
+        [
+            { repo => 'Test-Org/one', number => 1, title => 'Assigned 1', url => 'https://test.test/Test-Org/one/1', is_pr => 0, updated_at => 'today' },
+            { repo => 'Test-Org/two', number => 2, title => 'Assigned 2', url => 'https://test.test/Test-Org/two/2', is_pr => 1, updated_at => 'today' },
+        ],
+        'the issues and pull requests assigned to the bot in the spokes are listed, and not those of another repository of the owner'
+    );
+    is( $state{searches}, ["user:Test-Org is:open assignee:$BOT"], 'from one search for each owner, and not a listing for each spoke' );
+    is( $swept->{errors}, {},                                      'and nothing failed' );
+
+    $state{search_fail}{'Test-Org'} = 1;
+    my $failed = run_job('assigned_sweep')->{result};
+    like( $failed->{errors}{'Test-Org'}, qr/403/, 'an owner whose search fails is recorded' );
+    is( $failed->{issues}, [], 'and lists nothing' );
 };
 
 subtest activity_sweep => sub {
