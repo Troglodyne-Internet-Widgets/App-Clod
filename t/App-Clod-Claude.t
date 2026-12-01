@@ -392,6 +392,13 @@ subtest 'the own lib of the agent' => sub {
     is( App::Clod::Claude->new( bin => "$bin", %libs, run_as => 'test-agent' )->cli('x'), $wanted, 'also through sudo' );
 };
 
+subtest 'the lib of what the spoke needs' => sub {
+    my $claude = App::Clod::Claude->new( lib => '/bogus/agent-lib', spoke_lib => '/bogus/harness-lib', own_lib => '/bogus/own-lib' );
+    my %env    = $claude->run_env;
+    is( $env{PERL5LIB},                           '/bogus/agent-lib/lib/perl5:/bogus/harness-lib/lib/perl5:/bogus/own-lib/lib/perl5', 'comes after the agent lib and before the own lib, so the agent can replace none of its modules' );
+    is( [ ( split m{:}, $env{PATH} )[ 0 .. 2 ] ], [qw{/bogus/agent-lib/bin /bogus/harness-lib/bin /bogus/own-lib/bin}],               'and the same on PATH' );
+};
+
 subtest is_behind => sub {
     my %cases = (
         'a newer patch'                      => [ '0.13.0', '0.13.1', 1 ],

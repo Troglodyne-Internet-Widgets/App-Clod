@@ -2184,6 +2184,44 @@ subtest 'the agent lib' => sub {
     $minion->reset( { all => 1 } );
 };
 
+subtest 'a spoke run gets what its spoke needs' => sub {
+    %state = ();
+    @calls = ();
+    my $config = $app->clod_config;
+    my ( @asked, @libs );
+    my $deps = Test::MockModule->new('App::Clod::Deps');
+    $deps->redefine( install_needed => sub ( $lib, $tree ) { push @asked, [ $lib, "$tree" ]; return qw{Dist::Zilla::Plugin::Bogus} } );
+    my $claude = Test::MockModule->new('App::Clod::Claude');
+    my $run    = $claude->original('run');
+    $claude->redefine( run => sub ( $self, %run ) { push @libs, $self->spoke_lib; return $run->( $self, %run ) } );
+
+    my $harness = $tmp->child('spoke-run-libs/harness-lib');
+    $config->{harness_lib} = "$harness";
+    answer( { title => 't', summary => 's' }, commit => 1 );
+    my $fixed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    is( $fixed->{state}, 'finished', 'the fix finishes' ) or diag Mojo::Util::dumper $fixed->{result};
+    like( \@asked, [ [ "$harness", qr{/Test-Org/one\z} ] ], 'after it installs what the spoke needs into the harness lib' );
+    is( \@libs, ["$harness"], 'and the claude run gets that lib' );
+    my $installed = qr/installed\ Dist::Zilla::Plugin::Bogus/;
+    like( $fixed->{notes}{log}, bag { item { message => qr/$installed\ into\ the\ harness\ lib/ }; etc }, 'and the job notes what it installed' );
+
+    ( @asked, @libs ) = ();
+    chmod 0777, "$harness" or die "chmod $harness: $!";
+    answer( { title => 't', summary => 's' }, commit => 1 );
+    my $exposed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    is( [ $exposed->{state}, \@asked, \@libs ], [ 'finished', [], [undef] ], 'a harness lib that another account can write gets nothing installed, and the run goes on without it' );
+    my $no_lib = qr/no\ lib\ of\ what\ the\ spoke\ needs:/;
+    like( $exposed->{notes}{log}, bag { item { message => qr/$no_lib.*every\ account\ can\ write/ }; etc }, 'and the job says why' );
+    chmod 0750, "$harness" or die "chmod $harness: $!";
+
+    ( @asked, @libs ) = ();
+    delete $config->{harness_lib};
+    answer( { title => 't', summary => 's' }, commit => 1 );
+    my $none = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    is( [ $none->{state}, \@asked, \@libs ], [ 'finished', [], [undef] ], 'without a harness lib, it installs nothing, and the run has no such lib' );
+    $minion->reset( { all => 1 } );
+};
+
 subtest restart_unit => sub {
     my $unit    = 'clod-worker-test.test.service';
     my $unit_re = quotemeta $unit;
