@@ -44,9 +44,12 @@ $api->get(
 );
 $api->get(
     '/search/issues' => sub ($c) {
-        $seen{q} = $c->param('q');
+        $seen{q}        = $c->param('q');
+        $seen{per_page} = $c->param('per_page');
         my $count = index( $c->param('q'), 'many' ) >= 0 ? $App::Clod::GitHub::SEARCH_MAX : 1;
-        return $c->render( json => { items => [ map { { number => $_ } } 1 .. $count ] } );
+        my @items = map { { number => $_ } } 1 .. ( $c->param('per_page') == 1 ? 1 : $count );
+        return $c->render( json => { total_count => $count, incomplete_results => Mojo::JSON::true,  items => \@items } ) if index( $c->param('q'), 'slow' ) >= 0;
+        return $c->render( json => { total_count => $count, incomplete_results => Mojo::JSON::false, items => \@items } );
     }
 );
 $api->post(
@@ -114,6 +117,14 @@ subtest search_issues => sub {
     is( [ map { $_->{number} } @$found ], [1],                              'the items of the search' );
     is( $seen{q},                         'user:Test-Org is:issue is:open', 'of the query as given' );
     like( dies { $gh->search_issues('user:Test-Org many') }, qr/finds\ more\ than\ 1000\ items/, 'and a search that finds more than GitHub returns dies, because its count would be too low' );
+};
+
+subtest search_count => sub {
+    is( $gh->search_count('user:Test-Org is:issue is:open'), 1,                                'the count of the search' );
+    is( $seen{q},                                            'user:Test-Org is:issue is:open', 'of the query as given' );
+    is( $seen{per_page},                                     1,                                'from a page of one item, because only the total_count counts' );
+    is( $gh->search_count('user:Test-Org many'),             $App::Clod::GitHub::SEARCH_MAX,   'and as many as a search returns at most, which does not die, because GitHub counts them all' );
+    like( dies { $gh->search_count('user:Test-Org slow') }, qr/timed\ out/, 'a search whose results are incomplete dies, because its count can be too low' );
 };
 
 subtest graphql => sub {

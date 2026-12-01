@@ -4246,7 +4246,13 @@ that nobody is assigned to, the issues opened in the last seven days, and the
 pull requests merged in the last seven days.  Pull requests are not issues.
 It makes one search for each count and each owner of a spoke, and keeps the
 items of the spokes, because GitHub allows 30 searches a minute, and a search
-for each spoke went over that.  Its result has C<checked_at>, C<unassigned>,
+for each spoke went over that.  For an owner of C<spoke_orgs>, whose spokes are
+its public repositories that are not archived, the search says so with
+C<is:public archived:false>, and the sweep reads only the C<total_count>, one
+request for each count.  The search cannot leave out a fork, as the spokes
+do, so the issues and pull requests of a fork in such an organization count.  For
+another owner, the spokes can be a part of its repositories, so the sweep reads
+every item and keeps those of the spokes.  Its result has C<checked_at>, C<unassigned>,
 C<opened_7d>, C<merged_7d>, and C<errors>, a hash of owner to error.  An owner
 that fails adds nothing to any of the three counts.
 
@@ -4261,13 +4267,17 @@ sub activity_sweep ( $job, $config ) {
     my $gh    = github($config);
     my $since = POSIX::strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time - 7 * $DAY ) );
     my %query = ( unassigned => 'is:issue is:open no:assignee', opened_7d => "is:issue created:>=$since", merged_7d => "is:pr is:merged merged:>=$since" );
-    my %spoke = map { $_ => 1 } @{ spokes( $job->minion, $config ) };
+    my %spoke = map { $_     => 1 } @{ spokes( $job->minion, $config ) };
+    my %org   = map { fc($_) => 1 } @{ $config->{spoke_orgs} // [] };
     my ( %total, %errors );
     for my $owner ( List::Util::uniq( map { ( split m{/} )[0] } sort keys %spoke ) ) {
         my %count;
         my $ok = eval {
             for my $what ( sort keys %query ) {
-                $count{$what} = grep { $spoke{ ( $_->{repository_url} // q{} ) =~ s{\A.*/repos/}{}r } } @{ $gh->search_issues("user:$owner $query{$what}") };
+                $count{$what} =
+                    $org{ fc $owner }
+                  ? $gh->search_count("user:$owner is:public archived:false $query{$what}")
+                  : grep { $spoke{ ( $_->{repository_url} // q{} ) =~ s{\A.*/repos/}{}r } } @{ $gh->search_issues("user:$owner $query{$what}") };
             }
             1;
         };
