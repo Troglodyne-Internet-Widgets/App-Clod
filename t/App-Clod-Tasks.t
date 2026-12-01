@@ -153,7 +153,9 @@ $r->get('/search/issues')->to(
         my ($owner) = $q =~ m{user:(\S+)};
         return $c->render( json => { message => 'API rate limit exceeded' }, status => 403 ) if $state{search_fail}{$owner};
         my ($what) = grep { index( $q, $state{search_kinds}{$_} ) >= 0 } sort keys %{ $state{search_kinds} // {} };
+        push @{ $state{search_pages} }, $c->param('per_page');
         my @items = grep { $_->{repository_url} =~ m{/repos/\Q$owner\E/} } @{ $state{found}{ $what // q{} } // [] };
+        @items = grep { $_->{repository_url} !~ m{/private\z} } @items if index( $q, 'is:public' ) >= 0;
         $c->render( json => { total_count => scalar @items, items => \@items } );
     }
 );
@@ -2646,6 +2648,16 @@ subtest activity_sweep => sub {
     like( $failed->{errors}{'Test-Org'}, qr/403/, 'an owner whose search fails is recorded' );
     is( [ @{$failed}{qw{unassigned opened_7d merged_7d}} ], [ 0, 0, 0 ], 'and adds nothing' );
     ok( App::Clod::Tasks::last_result( $minion, 'activity_sweep' ), 'the last result is there for the dashboard' );
+
+    delete $state{search_fail};
+    delete @state{qw{searches search_pages}};
+    my $config = $app->clod_config;
+    $config->{spoke_orgs} = ['test-org'];
+    my $counted = run_job('activity_sweep')->{result};
+    delete $config->{spoke_orgs};
+    is( [ @{$counted}{qw{unassigned opened_7d merged_7d}} ],                                         [ 2, 1, 2 ], 'for an owner of spoke_orgs, compared without case, each count is over its public repositories' );
+    is( scalar( grep { m{\Auser:Test-Org\ is:public\ archived:false\ is:} } @{ $state{searches} } ), 3,           'which each search asks for, because those are its spokes' );
+    is( $state{search_pages},                                                                        [ 1, 1, 1 ], 'and reads one item of each, because the total_count of GitHub is the count' );
 };
 
 subtest spoke_sweep => sub {

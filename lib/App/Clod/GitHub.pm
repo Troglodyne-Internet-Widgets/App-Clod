@@ -616,6 +616,26 @@ sub search_issues ( $self, $query ) {
     return $items;
 }
 
+=method search_count
+
+C<($query)>.  How many issues and pull requests the search C<$query> finds, as
+the C<total_count> of GitHub.  It asks for one item, so one request counts any
+number, also more than C<$SEARCH_MAX>.  Dies when GitHub says that the results
+are incomplete, because the search then timed out and the count can be too
+low.
+
+Returns Int, the count.
+
+    my $open = $gh->search_count('user:Test-Org is:issue is:open');
+
+=cut
+
+sub search_count ( $self, $query ) {
+    my $found = $self->get( '/search/issues', query => { q => $query, per_page => 1 } );
+    die "GitHub search '$query' timed out, so its count can be too low\n" if $found->{incomplete_results};
+    return $found->{total_count} // die "GitHub search '$query' answered with no total_count\n";
+}
+
 =method open_pulls_by
 
 C<($login)>.  The open pull requests that C<$login> wrote, in any
