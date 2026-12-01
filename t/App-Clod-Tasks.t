@@ -1743,7 +1743,7 @@ subtest harness_fix => sub {
     my ( @asked, @committed_with, %umask );
     my $deps  = Test::MockModule->new('App::Clod::Deps');
     my $spoke = Test::MockModule->new('App::Clod::Spoke');
-    $deps->redefine( install_needed => sub ( $lib, $tree ) { push @asked, [ $lib, "$tree" ]; $umask{install} = umask; return qw{Plack::MIME} } );
+    $deps->redefine( install_needed => sub ( $lib, $tree, @seen ) { push @asked, [ $lib, "$tree", @seen ]; $umask{install} = umask; return qw{Plack::MIME} } );
     my $commit = $spoke->original('commit');
     $spoke->redefine(
         commit => sub (@args) {
@@ -1758,8 +1758,8 @@ subtest harness_fix => sub {
     my ( $bot_lib, $bot_path ) = map { $_ // q{} } @ENV{qw{PERL5LIB PATH}};
     @calls = ();
     my $installed = run_job( harness_fix => { %$args, repo => 'Test-Org/one' } );
-    is( $installed->{state}, 'finished', 'a fix in a spoke that needs modules finishes' ) or diag Mojo::Util::dumper $installed->{result};
-    like( \@asked, [ [ "$lib{'harness-lib'}", qr{/Test-Org/one\z} ] ], 'after it installs what the spoke needs into the harness lib, which only the worker can write' );
+    is( $installed->{state}, 'finished',                                                                     'a fix in a spoke that needs modules finishes' ) or diag Mojo::Util::dumper $installed->{result};
+    is( \@asked,             [ [ "$lib{'harness-lib'}", match(qr{/Test-Org/one\z}), "$lib{'agent-lib'}" ] ], 'after it installs what the spoke needs into the harness lib, which only the worker can write' );
     is(
         \@committed_with,
         [ { PERL5LIB => join( q{:}, grep { $_ ne q{} } $bot_lib, "$lib{'agent-lib'}/lib/perl5", "$lib{'harness-lib'}/lib/perl5" ), PATH => join( q{:}, grep { $_ ne q{} } $bot_path, "$lib{'agent-lib'}/bin", "$lib{'harness-lib'}/bin" ) } ],
@@ -2190,18 +2190,21 @@ subtest 'a spoke run gets what its spoke needs' => sub {
     my $config = $app->clod_config;
     my ( @asked, @libs );
     my $deps = Test::MockModule->new('App::Clod::Deps');
-    $deps->redefine( install_needed => sub ( $lib, $tree ) { push @asked, [ $lib, "$tree" ]; return qw{Dist::Zilla::Plugin::Bogus} } );
+    $deps->redefine( install_needed => sub ( $lib, $tree, @seen ) { push @asked, [ $lib, "$tree", @seen ]; return qw{Dist::Zilla::Plugin::Bogus} } );
     my $claude = Test::MockModule->new('App::Clod::Claude');
     my $run    = $claude->original('run');
     $claude->redefine( run => sub ( $self, %run ) { push @libs, $self->spoke_lib; return $run->( $self, %run ) } );
 
     my $harness = $tmp->child('spoke-run-libs/harness-lib');
+    my $agent   = $tmp->child('spoke-run-libs/agent-lib')->make_path;
     $config->{harness_lib} = "$harness";
+    $config->{agent_lib}   = "$agent";
     answer( { title => 't', summary => 's' }, commit => 1 );
     my $fixed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
-    is( $fixed->{state}, 'finished', 'the fix finishes' ) or diag Mojo::Util::dumper $fixed->{result};
-    like( \@asked, [ [ "$harness", qr{/Test-Org/one\z} ] ], 'after it installs what the spoke needs into the harness lib' );
-    is( \@libs, ["$harness"], 'and the claude run gets that lib' );
+    is( $fixed->{state}, 'finished',                                               'the fix finishes' ) or diag Mojo::Util::dumper $fixed->{result};
+    is( \@asked,         [ [ "$harness", match(qr{/Test-Org/one\z}), "$agent" ] ], 'after it installs into the harness lib what the spoke needs and the run cannot load from the lib of the agent' );
+    is( \@libs,          ["$harness"],                                             'and the claude run gets that lib' );
+    delete $config->{agent_lib};
     my $installed = qr/installed\ Dist::Zilla::Plugin::Bogus/;
     like( $fixed->{notes}{log}, bag { item { message => qr/$installed\ into\ the\ harness\ lib/ }; etc }, 'and the job notes what it installed' );
 

@@ -3398,7 +3398,9 @@ my $LEFT_TO_CLAUDE = 'A claude run of the bot now works on what is left for a pe
 
 C<($job, $config, $tree)>.  Installs what the spoke in C<$tree> needs to build
 and to run into C<harness_lib>, as L<App::Clod::Deps/install_needed> does, and
-returns that lib.  The job notes what it installed, and an install that fails,
+returns that lib.  What is missing is what a claude run cannot load, with
+C<agent_lib> and then C<harness_lib> on its C<PERL5LIB>.  So C<harness_lib>
+gets a module that only C<local_lib> of the worker has.  The job notes what it installed, and an install that fails,
 and the lib is still returned with what it has.  It makes C<harness_lib> with
 the umask of the caller.  These are CPAN modules only.  The system packages of
 a spoke go through L</packages_install>, which a person confirms.
@@ -3416,7 +3418,9 @@ sub spoke_deps ( $job, $config, $tree ) {
     Mojo::File->new($own)->make_path;
     my $why = App::Clod::Spoke::exposed( Mojo::File->new($own)->realpath->to_string );
     die "Nothing is installed into $own, because $why\n" if defined $why;
-    my @installed = eval { App::Clod::Deps::install_needed( $own, $tree ) };
+    my @installed = eval {
+        App::Clod::Deps::install_needed( $own, $tree, grep { defined } $config->{agent_lib} );
+    };
     log_note( $job, 'could not install the prerequisites of the spoke into the harness lib: ' . ( split m{\n}, $@ )[0] ) if $@;
     log_note( $job, "installed @installed into the harness lib" )                                                        if @installed;
     return $own;
