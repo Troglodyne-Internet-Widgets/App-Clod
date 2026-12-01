@@ -566,20 +566,6 @@ Returns ArrayRef[HashRef], the repositories.
 
 sub org_repos ( $self, $org ) { return $self->paginate( "/orgs/$org/repos", query => { type => 'public' } ) }
 
-=method assigned_issues
-
-C<($repo, $login)>.  The open issues and pull requests assigned to C<$login>.
-
-Returns ArrayRef[HashRef], the issues and pull requests.
-
-    my $mine = $gh->assigned_issues( $repo, $login );
-
-=cut
-
-sub assigned_issues ( $self, $repo, $login ) {
-    return $self->paginate( "/repos/$repo/issues", query => { assignee => $login, state => 'open' } );
-}
-
 =method open_issues_by
 
 C<($repo, $login)>.  The open issues that C<$login> opened, without the pull
