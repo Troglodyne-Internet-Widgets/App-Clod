@@ -12,6 +12,7 @@ use Mojo::File  ();
 use Mojo::Util  ();
 use Digest::SHA ();
 use File::ShareDir();
+use Time::HiRes ();
 
 use App::Clod::Config();
 use App::Clod::Tasks();
@@ -93,8 +94,13 @@ sub startup ($self) {
     $self->helper( clod_config => sub { $config } );
     my $running = running_commit();
     $self->helper( running => sub { $running } );
-    $self->helper( viewer  => sub ($c) { viewer( $c, $config->{auth} ) } );
+    $self->helper( viewer  => sub ($c) { viewer( $c, $config ) } );
     push @{ $self->commands->namespaces }, 'App::Clod::Command';
+
+    # The cookie of a login with GitHub: signed with a key of ours, and not sent along with a post from another site.
+    $self->secrets( $config->{secrets} ) if @{ $config->{secrets} };
+    my $sessions = $self->sessions;
+    $sessions->cookie_name('clod')->samesite('Lax')->default_expiration( $config->{session_max_age} );
 
     $self->renderer->paths( [ share_dir()->child('templates')->to_string ] );
     $self->plugin( Minion => { SQLite => $config->{minion} } );
@@ -103,7 +109,21 @@ sub startup ($self) {
     App::Clod::Tasks::register( $self, $config );
     App::Clod::Tasks::schedule( $self->minion );
 
-    my $authed = $self->routes->under( '/' => sub ($c) { return authorized( $c, $config->{auth} ) } );
+    my $needs_header = sub ($c) {
+        return 1 if ( $c->req->headers->header('X-Clod-Action') // q{} ) eq 'yes';
+        $c->render( json => { error => 'an action needs the header X-Clod-Action: yes' }, status => 403 );
+        return;
+    };
+
+    if ( $config->{github_oauth} ) {
+        $self->routes->get('/login')->to('login#page');
+        $self->routes->get('/login/github')->to('login#start');
+        $self->routes->get('/login/github/callback')->to('login#callback');
+        my $logout = $self->routes->under( '/logout' => $needs_header );
+        $logout->post('/')->to('login#logout');
+    }
+
+    my $authed = $self->routes->under( '/' => sub ($c) { return authorized( $c, $config ) } );
     $self->plugin( 'Minion::Admin' => { route => $authed->any('/minion'), return_to => '/' } );
     $authed->get('/')->to('dashboard#page');
     $authed->get('/api/overview')->to('dashboard#overview');
@@ -113,13 +133,7 @@ sub startup ($self) {
     $authed->get('/api/releases')->to('dashboard#releases');
     $authed->get('/api/loc')->to('dashboard#loc');
 
-    my $act = $authed->under(
-        '/act' => sub ($c) {
-            return 1 if ( $c->req->headers->header('X-Clod-Action') // q{} ) eq 'yes';
-            $c->render( json => { error => 'an action needs the header X-Clod-Action: yes' }, status => 403 );
-            return;
-        }
-    );
+    my $act = $authed->under( '/act' => $needs_header );
     $act->post('/jobs/:id/retry')->to('dashboard#retry');
     $act->post('/jobs/:id/ignore')->to('dashboard#ignore');
     $act->post('/harness/fix')->to('dashboard#harness_fix');
@@ -132,22 +146,42 @@ sub startup ($self) {
 
 =func authorized
 
-C<($c, $auth)>.  True when the request passes the C<auth> configuration: a
-non-empty trusted header, or HTTP basic credentials whose password hashes to
-C<password_sha256>.  Otherwise it renders a 401 and returns false.
+C<($c, $config)>.  True when the request passes the C<auth> configuration.
+With C<trusted_header>, that is a non-empty trusted header.  Else, with
+C<github_oauth>, it is a session of a login with GitHub that is younger than
+C<session_max_age>.  Else it is HTTP basic credentials whose password hashes
+to C<password_sha256>.
+
+A request that fails gets a 401 in the two modes that name a header or a
+password.  With C<github_oauth>, a page without a session goes to F</login>.  A
+page with a session that is too old goes to F</login/github>, which asks GitHub
+again.  Both clear the login from the session.  A request under F</api>, or one
+that is not a GET, gets a 401 and no redirect, because a script cannot follow
+it to GitHub.
 
 Returns Bool.
 
-    my $authed = $app->routes->under( '/' => sub ($c) { App::Clod::authorized( $c, $config->{auth} ) } );
+    my $authed = $app->routes->under( '/' => sub ($c) { App::Clod::authorized( $c, $config ) } );
 
 =cut
 
-sub authorized ( $c, $auth ) {
-    my $who = viewer( $c, $auth );
-    if ( $auth->{trusted_header} ) {
-        return 1 if defined $who;
+sub authorized ( $c, $config ) {
+    my $auth = $config->{auth};
+    my $who  = viewer( $c, $config );
+    return 1 if defined $who && ( $auth->{trusted_header} || App::Clod::Config::uses_github($config) );
+    if ( App::Clod::Config::uses_github($config) ) {
+        my $session = $c->session;
+        my $stale   = defined $session->{logged_in_at};
+        delete @$session{qw{login avatar_url logged_in_at}};
+        my $path = $c->req->url->path;
+        if ( $c->req->method eq 'GET' && "$path" !~ m{\A/api/}sx ) {
+            $c->redirect_to( $stale ? '/login/github' : '/login' );
+            return;
+        }
+        $c->render( text => 'Authentication required', status => 401 );
+        return;
     }
-    elsif ( defined $who ) {
+    if ( !$auth->{trusted_header} && defined $who ) {
         my $url      = $c->req->url->to_abs;
         my $password = ( split /:/, $url->userinfo, 2 )[1];
         return 1
@@ -159,24 +193,53 @@ sub authorized ( $c, $auth ) {
     return;
 }
 
-=func viewer
+=func session_login
 
-C<($c, $auth)>.  Who is logged in to the page: the value of the trusted header,
-or the user of the basic credentials.  Undef when L</authorized> would refuse
-the request.  The helper C<viewer> calls it with the C<auth> configuration.
+C<($c, $config)>.  The GitHub login in the session of a login with GitHub, if
+the session is younger than C<session_max_age>, by C<logged_in_at>.  The cookie
+is signed, so a person cannot change that time.  Undef when
+L<App::Clod::Config/uses_github> is false, when there is no session, and when
+it is too old.
 
 Returns Str or undef.
 
-    my $who = App::Clod::viewer( $c, $config->{auth} ) // 'nobody';
+    my $login = App::Clod::session_login( $c, $config );
 
 =cut
 
-sub viewer ( $c, $auth ) {
-    my $req = $c->req;
+sub session_login ( $c, $config ) {
+    return if !App::Clod::Config::uses_github($config);
+    my $session = $c->session;
+    my $at      = $session->{logged_in_at} // return;
+    my $login   = $session->{login}        // return;
+    return if $login eq q{} || Time::HiRes::time() - $at >= $config->{session_max_age};
+    return $login;
+}
+
+=func viewer
+
+C<($c, $config)>.  Who is logged in to the page.  With C<github_oauth>, it is
+the GitHub login in the session, which L</session_login> gives, so it is the
+login of a person that GitHub vouched for, and the C<by> of a job.  With
+C<trusted_header>, it is the value of the header, and without either, the user
+of the basic credentials.  Neither of those need be a GitHub login.  Undef when
+L</authorized> would refuse the request.  The helper C<viewer> calls it with the
+configuration.
+
+Returns Str or undef.
+
+    my $who = App::Clod::viewer( $c, $config ) // 'nobody';
+
+=cut
+
+sub viewer ( $c, $config ) {
+    my $auth = $config->{auth};
+    my $req  = $c->req;
     if ( my $header = $auth->{trusted_header} ) {
         my $who = $req->headers->header($header) // q{};
         return $who ne q{} ? $who : undef;
     }
+    return session_login( $c, $config ) if App::Clod::Config::uses_github($config);
     my $userinfo = $req->url->to_abs->userinfo // return;
     return ( split /:/, $userinfo, 2 )[0];
 }
@@ -194,6 +257,12 @@ sub viewer ( $c, $auth ) {
         workspace        => '/var/lib/clod',
         auth             => { user => 'admin', password_sha256 => '...' },
     };
+
+    # Or let people log in with GitHub: the key pair of an OAuth App, and
+    # secrets that sign the session cookie.  auth is then only the fallback.
+    $clod_conf->{github_oauth}    = { client_id => '...', client_secret => '...' };
+    $clod_conf->{secrets}         = ['a long random string'];
+    $clod_conf->{session_max_age} = 3600;
 
 =head1 DESCRIPTION
 
@@ -305,7 +374,8 @@ Minion::Admin under F</minion> shows them.
 =item C<clod daemon>
 
 Serves the health page at F</>, its JSON under F</api>, and Minion::Admin under
-F</minion>, all behind the C<auth> configuration.
+F</minion>, all behind the C<auth> configuration or the login with GitHub.  See
+L</AUTHENTICATION>.
 
 =item C<clod minion worker>
 
@@ -316,10 +386,44 @@ and the sweeps.
 =back
 
 Both read the configuration from C<CLOD_CONFIG>, or F<clod.conf> in the
-application home.  Secrets come only from the environment: C<GH_TOKEN> for
-GitHub and C<CLAUDE_CODE_OAUTH_TOKEN> for Claude Code.  With C<run_as>, the
+application home.  The tokens come only from the environment: C<GH_TOKEN> for
+GitHub and C<CLAUDE_CODE_OAUTH_TOKEN> for Claude Code.  The login with GitHub
+is the exception.  Its C<secrets> and C<github_oauth> are in F<clod.conf>, so
+that file must be readable by the service user alone.  With C<run_as>, the
 account that claude runs as brings its own token: see
 L<App::Clod::Claude/run_as>.
+
+=head1 AUTHENTICATION
+
+The page has three modes.  C<trusted_header> is for a hub behind a proxy that
+logs people in.  If it is set, it wins over the others.  C<github_oauth> is the
+login with GitHub.  Basic authentication, with C<user> and C<password_sha256>,
+is the fallback when C<github_oauth> is unset.
+
+With C<github_oauth>, a visit with no session goes to F</login>.  That page has
+a button, Log in with GitHub, and says who may come in.  A login in
+C<authorized_users> may, and so may a member of an organization of C<owners>.
+The page names both lists.  The button goes to GitHub with a random C<state>.
+The callback, F</login/github/callback>, checks the C<state> once.  It trades
+the code for a token, and reads the login and the avatar of the person.  It
+keeps the login, the avatar and the time in the signed cookie of the session,
+and never keeps the token.  The membership check uses the token of the bot, so
+the login asks for no scope.  Anyone who may not come in gets a 403 page that
+names their login.
+
+A session older than C<session_max_age> goes back through GitHub, which makes
+sure of the membership again.  The cookie is named C<clod> and has
+C<SameSite=Lax>.  The Logout button posts to F</logout> with the header
+C<X-Clod-Action>.  It posts, so that an image on another site cannot log a
+person out.
+
+Make an OAuth App, and not a GitHub App, because a GitHub App has tokens that
+expire, and this login keeps none.  Give it the callback URL
+C<https://$domain/login/github/callback>, where C<$domain> is the domain of the
+hub.  Put its client id and secret in C<github_oauth>.
+
+The avatar loads from C<avatars.githubusercontent.com>.  The page has no
+Content Security Policy.  If you add one, its C<img-src> must allow that host.
 
 =head1 WHEN A TOKEN STOPS WORKING
 
@@ -422,6 +526,8 @@ L<App::Clod::Tasks/branch_packages>.
 =back
 
 The header of the page shows the short sha of the commit that the page runs.
+With the login with GitHub, it also shows the avatar of the person, with their
+login as its text, and a Logout button.
 
 The buttons post to F</act>, which takes a request only with the header
 C<X-Clod-Action: yes>.  A browser sends the credentials of the page with a

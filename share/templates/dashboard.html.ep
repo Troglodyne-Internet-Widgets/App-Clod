@@ -31,6 +31,12 @@
 % if ($grafana_url) {
         <a class="btn btn-sm btn-outline-secondary" id="grafana" href="<%= $grafana_url %>" target="_blank" rel="noopener"><i class="bi bi-graph-up"></i> Grafana</a>
 % }
+% if ($login) {
+% if ($avatar_url) {
+        <img src="<%= $avatar_url %>" alt="<%= $login %>" title="<%= $login %>" width="28" height="28" class="rounded-circle">
+% }
+        <form method="post" action="<%= url_for('/logout') %>" id="logout" class="m-0"><button class="btn btn-sm btn-outline-secondary" type="submit"><i class="bi bi-box-arrow-right"></i> Logout</button></form>
+% }
       </span>
     </div>
   </nav>
@@ -276,6 +282,13 @@
       const button = e.target.closest('button[data-act]');
       if (!button) return;
       button.dataset.confirm ? ask(button) : act(button);
+    });
+
+    // A plain form cannot send the header that a logout needs, as an action does.
+    document.getElementById('logout')?.addEventListener('submit', async e => {
+      e.preventDefault();
+      await fetch(e.target.action, { method: 'POST', headers: { 'X-Clod-Action': 'yes' } });
+      location.reload();
     });
 
     // Every action needs this header, which no other site can make the browser send.

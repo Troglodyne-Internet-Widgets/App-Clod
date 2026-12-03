@@ -25,7 +25,8 @@ my $STALE_INBOX = 900;
 
 =method page
 
-Renders the health page.
+Renders the health page.  With the login with GitHub, the header gets the login
+and the avatar of the session, from L<App::Clod/session_login>.
 
 Returns Bool, what L<Mojolicious::Controller/render> returns: true when it
 rendered the page.
@@ -34,7 +35,11 @@ rendered the page.
 
 =cut
 
-sub page ($self) { return $self->render( template => 'dashboard', $self->clod_config->%{qw{bot grafana_url}} ) }
+sub page ($self) {
+    my $config = $self->clod_config;
+    my $login  = App::Clod::session_login( $self, $config );
+    return $self->render( template => 'dashboard', $config->%{qw{bot grafana_url}}, login => $login, avatar_url => $login ? $self->session('avatar_url') : undef );
+}
 
 =method overview
 

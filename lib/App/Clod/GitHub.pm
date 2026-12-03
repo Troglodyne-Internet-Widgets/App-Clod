@@ -718,6 +718,60 @@ sub file ( $self, $repo, $path, $ref = undef ) {
     return $res->body;
 }
 
+=method exchange_code
+
+C<($web, \%oauth, $code)>.  Trades the C<$code> that GitHub gave to the callback of
+the login for the access token of the person, with C<client_id> and
+C<client_secret> of C<%oauth>, at C<$web>, such as F<https://github.com>.  It
+sends no C<Authorization> header, because the token of the bot is not for that
+host.  Nothing tries again: GitHub takes a code once.
+
+Returns Str, the access token.  Dies when no answer comes back, or when GitHub
+refuses the code.
+
+    my $token = $gh->exchange_code( 'https://github.com', $config->{github_oauth}, $c->param('code') );
+
+=cut
+
+sub exchange_code ( $self, $web, $oauth, $code ) {
+    my $url = "$web/login/oauth/access_token";
+    my $tx  = $self->ua->post( $url => { Accept => 'application/json' } => json => { %$oauth{qw{client_id client_secret}}, code => $code } );
+    my $res = $tx->res;
+    die "GitHub POST $url: no response: " . ( $tx->error->{message} // 'unknown' ) . "\n" if !$res->code;
+    my $body = eval { $res->json } // {};
+    die sprintf( "GitHub POST %s: %d %s\n", $url, $res->code, $body->{error} // 'no access token' ) if $res->code >= 400 || ( $body->{access_token} // q{} ) eq q{};
+    return $body->{access_token};
+}
+
+=method user
+
+C<($token)>.  The person whom the access token of the login belongs to, from
+C<GET /user>, as that person's token asks for it, and not the bot's.
+
+Returns HashRef, the user as GitHub describes it, with C<login> and
+C<avatar_url>.
+
+    my $login = $gh->user($token)->{login};
+
+=cut
+
+sub user ( $self, $token ) { return $self->get( '/user', headers => { Authorization => "Bearer $token" } ) }
+
+=method org_member
+
+C<($org, $login)>.  Whether C<$login> is a member of the organization, which
+GitHub answers C<204> for, as the bot sees it.  The check uses the token of the
+bot, so it needs no scope of the person.  C<$org> may be a user, which has no
+members and answers 404.
+
+Returns Bool, true for a member.
+
+    my $may = $gh->org_member( 'Our-Org', 'a-person' );
+
+=cut
+
+sub org_member ( $self, $org, $login ) { return $self->request( GET => "/orgs/$org/members/$login", ok => [404] )->code == 204 }
+
 1;
 
 =head1 SYNOPSIS
