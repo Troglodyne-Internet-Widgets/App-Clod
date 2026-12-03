@@ -44,4 +44,24 @@ subtest 'clod evidence' => sub {
     like( dies { $app->commands->run(qw{evidence two}) }, qr/Usage:/,                                           'and an argument that is no job id gets the usage' );
 };
 
+subtest 'a transcript with text that is not ASCII' => sub {
+    my $em_dash     = "\N{EM DASH}";
+    my $e_acute     = "\N{LATIN SMALL LETTER E WITH ACUTE}";
+    my $record_nine = App::Clod::Evidence->new( root => "$tmp/evidence", job => 9, attempt => 1 )->recorder( task => 'spoke_fix', dir => '/bogus/work/9', prompt => "Build a guest $em_dash now." );
+    $record_nine->( { type => 'assistant', message => { content => [ { type => 'text',        text    => "Done $em_dash $e_acute." } ] } } );
+    $record_nine->( { type => 'user',      message => { content => [ { type => 'tool_result', content => [ { type => 'text', text => 'x' . $e_acute x 2500 } ] } ] } } );
+    $record_nine->( { type => 'assistant', message => { content => [ { type => 'tool_use',    name    => 'Bash', input => { command => "echo $em_dash" } } ] } } );
+    $record_nine->( { type => 'result',    result  => 'Done.', permission_denials => [ { tool_name => 'Bash', tool_input => { command => "rm $em_dash" } } ] } );
+
+    my $out   = capture_stdout { $app->commands->run(qw{evidence 9}) };
+    my @lines = split m{\n}, $out;
+    is( $lines[4], Mojo::Util::encode( 'UTF-8', "Build a guest $em_dash now." ), 'the prompt prints as the UTF-8 that the run was given' );
+    like( $lines[5], qr/says:\ Done\ \xE2\x80\x94\ \xC3\xA9[.]\z/, 'and so does the text of the model' );
+
+    my $two_bytes = Mojo::Util::encode( 'UTF-8', $e_acute );
+    like( $lines[6], qr/result:\ x(?:\Q$two_bytes\E){999}\ \[cut\]\z/,       'a result is cut before the character that the cut would split' );
+    like( $lines[7], qr/calls\ Bash:\ \{"command":"echo\ \xE2\x80\x94"\}\z/, 'the input of a call keeps its UTF-8' );
+    like( $lines[9], qr/refused:\ .*"rm\ \xE2\x80\x94"/,                     'and so does a call that claude refused' );
+};
+
 done_testing;

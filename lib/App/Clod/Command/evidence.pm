@@ -58,7 +58,8 @@ C<(\@run)>, one transcript of L<App::Clod::Evidence/runs>.  The lines that
 describe it: the task, the directory and the prompt of the run, then one
 line for each piece of each event, after the seconds since the run started.
 A piece is the text of the model, a call of a tool with its input as JSON,
-or the result of a call, cut to C<$RESULT_LENGTH> characters, marked when it
+or the result of a call, cut to at most C<$RESULT_LENGTH> bytes, before the
+first character that does not fit whole, marked when it
 is an error.  The result of the run has its error flag and the calls that
 claude refused.  An event of another type is its type.
 
@@ -93,7 +94,7 @@ Returns Str, one value for each piece, in list context.
 sub pieces ($event) {
     my $type = $event->{type} // 'unknown';
     if ( $type eq 'result' ) {
-        my @denied = map { local ($_) = $_; Mojo::JSON::encode_json($_) } @{ $event->{permission_denials} // [] };
+        my @denied = map { local ($_) = $_; Mojo::JSON::to_json($_) } @{ $event->{permission_denials} // [] };
         return ( 'result' . ( $event->{is_error} ? ' (error)' : q{} ) . ': ' . ( $event->{result} // q{} ), map { "refused: $_" } @denied );
     }
     return "$type " . ( $event->{subtype} // q{} ) if $type ne 'assistant' && $type ne 'user';
@@ -115,11 +116,17 @@ Returns Str, the line for the part.
 
 sub piece ($part) {
     my $kind = $part->{type} // q{};
-    return "says: $part->{text}"                                                     if $kind eq 'text';
-    return "calls $part->{name}: " . Mojo::JSON::encode_json( $part->{input} // {} ) if $kind eq 'tool_use';
-    return $kind                                                                     if $kind ne 'tool_result';
+    return "says: $part->{text}"                                                 if $kind eq 'text';
+    return "calls $part->{name}: " . Mojo::JSON::to_json( $part->{input} // {} ) if $kind eq 'tool_use';
+    return $kind                                                                 if $kind ne 'tool_result';
     my $text = App::Clod::Claude::result_text( $part->{content} );
-    $text = substr( $text, 0, $RESULT_LENGTH ) . ' [cut]' if length $text > $RESULT_LENGTH;
+    if ( length $text > $RESULT_LENGTH ) {
+
+        # The text is UTF-8 bytes, so the cut moves back off the continuation bytes of a character that it would split.
+        my $end = $RESULT_LENGTH;
+        $end-- while $end > 0 && ( ord( substr $text, $end, 1 ) & 0xC0 ) == 0x80;
+        $text = substr( $text, 0, $end ) . ' [cut]';
+    }
     return 'result' . ( $part->{is_error} ? ' (error)' : q{} ) . ": $text";
 }
 

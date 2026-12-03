@@ -8,10 +8,11 @@ use warnings FATAL => 'all';
 use re '/aasx';
 use Mojo::Base -base, -signatures;
 
-use Fcntl       qw{O_WRONLY O_CREAT O_EXCL};
-use Mojo::File  ();
-use Mojo::JSON  ();
-use Time::HiRes qw{time};
+use Cpanel::JSON::XS ();
+use Fcntl            qw{O_WRONLY O_CREAT O_EXCL};
+use Mojo::File       ();
+use Mojo::JSON       ();
+use Time::HiRes      qw{time};
 
 # What one user alone may read and write.
 my $FILE_MODE = oct 600;
@@ -92,7 +93,9 @@ sub recorder ( $self, %run ) {
 =method runs
 
 The transcripts of this attempt, oldest first, each the list of its lines as
-L</recorder> wrote them.  Empty when the attempt kept none.
+L</recorder> wrote them.  Empty when the attempt kept none.  Each string is
+the C<UTF-8> bytes that the file holds, not decoded characters, so it prints as
+it was written to a handle with no layer.
 
 Returns ArrayRef[ArrayRef[HashRef]].
 
@@ -105,10 +108,13 @@ Returns ArrayRef[ArrayRef[HashRef]].
 sub runs ($self) {
     my $dir = $self->dir;
     return [] if !-d $dir;
+
+    # The encoder of the recorder escapes only control characters, so a decoder without utf8 leaves each string as the bytes of the file.
+    my $json = Cpanel::JSON::XS->new;
     return [
         map {
             local ($_) = $_;
-            [ map { local ($_) = $_; Mojo::JSON::decode_json($_) } split m{\n}, $_->slurp ]
+            [ map { local ($_) = $_; $json->decode($_) } split m{\n}, $_->slurp ]
         } sort { $a cmp $b } $dir->list->grep(qr{[.]jsonl\z})->each
     ];
 }
