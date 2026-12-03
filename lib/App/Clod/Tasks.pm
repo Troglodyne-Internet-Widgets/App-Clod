@@ -1382,6 +1382,7 @@ sub in_worktree ( $job, $config, $repo, $how, $work ) {
         $work->( $spoke, $tree, { add_dirs => [ map { "$_->{dir}" } @checkouts ], note => tools_note( \@checkouts ), checkouts => [@made], scratch => $scratch } );
     };
     my $err = $@;
+    wait_leftovers( $job, $config, $root );
     clean_up( $job, $config, $root, @made );
     remove_work( $config, $root, @made );
     die $err if $err;
@@ -1466,6 +1467,43 @@ sub work_lock ( $repo, $how ) {
     return "pull:$repo#$how->{pull}" if $how->{pull};
     my $branch = $how->{branch} // $how->{existing} // $how->{detach} // $how->{onto} // die "a worktree of $repo names no branch to lock\n";
     return "branch:$repo:$branch";
+}
+
+=func wait_leftovers
+
+C<($job, $config, $root)>, the directory of a job under F<work/>.  Waits up to
+C<$LEFTOVER_SECONDS> for each process of the account that claude runs as whose
+directory, or whose C<TMPDIR>, is C<$root>, the scratch directory that
+L</scratch_of> finds, or a directory under one of them.  Then it stops what is
+left: a TERM, and a KILL ten seconds later.  F<clod-wait-leftovers> of
+F<share/agent-bin> does this, as that account, so it sees only the processes
+of that account, and of this job.
+
+A run can leave such a process when it ends, such as a git hook that
+continues in the background, or a command that claude started in the
+background.  L</clean_up> and L</remove_work> come after the wait, so they
+remove nothing that a process of the run still writes in.  The job notes how
+long it waited and for what, each process that it stopped, and a wait that
+failed.
+
+    App::Clod::Tasks::wait_leftovers( $job, $config, $root );
+
+=cut
+
+our $LEFTOVER_SECONDS = 1_800;
+
+my $LEFTOVERS = 'clod-wait-leftovers';
+
+sub wait_leftovers ( $job, $config, $root ) {
+    my $claude = claude($config);
+    my @dirs   = ( $root->to_abs->to_string, scratch_of($root) // () );
+    my $out    = eval { $claude->as_account_in( q{.}, $LEFTOVER_SECONDS + 60, '/usr/bin/env', $claude->program_args($LEFTOVERS), $LEFTOVER_SECONDS, @dirs ) };
+    if ( !defined $out ) {
+        log_note( $job, 'could not wait for what the run left running: ' . ( split m{\n}, $@ )[0] );
+        return;
+    }
+    for my $line ( split m{\n}, $out ) { log_note( $job, $line ) }
+    return;
 }
 
 =func clean_up
@@ -1605,6 +1643,7 @@ sub sweep_root ( $job, $config, $root ) {
         my $repo = $_->to_rel($root)->to_string;
         +{ repo => $repo, spoke => spoke( $config, $repo ), dir => $_ }
     } sort { $a cmp $b } grep { local ($_) = $_; -e $_->child('.git') } $root->list_tree( { dir => 1, max_depth => 2 } )->each;
+    wait_leftovers( $job, $config, $root );
     clean_up( $job, $config, $root, @checkouts );
     remove_work( $config, $root, @checkouts );
     return;

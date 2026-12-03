@@ -275,6 +275,7 @@ sub answer ( $structured, %env ) {
     $fake{FAKE_CLAUDE_DETACH}                    = $env{detach}    if $env{detach};
     $fake{FAKE_CLAUDE_REBASE}                    = $env{rebase}    if $env{rebase};
     $fake{FAKE_CLAUDE_SEAL}                      = $env{seal}      if $env{seal};
+    $fake{FAKE_CLAUDE_LEAVE}                     = $env{leave}     if $env{leave};
     return;
 }
 
@@ -1460,6 +1461,21 @@ subtest 'the rules that a repository declares in clod.json' => sub {
         [ grep { index( $_, q{cleanup} ) >= 0 } @said ],
         [ map { qr{\A\Q$_->[0]\E .* \Q$_->[1]\E} } [ 'runs no cleanup ../x of clod.json', 'not a plain path' ], [ 'the cleanup bin/broken of Test-Org/two failed: ', 'no hypervisor' ] ],
         'the job notes a path that it leaves out, and a cleanup that failed, and the next cleanup still runs'
+    );
+
+    # A run that leaves a process behind, which still writes in its scratch
+    # directory after the run ends, as the refresh of a post-commit hook does.
+    my $late   = $tmp->child('late-done');
+    my $waited = qr{waited\ \d+s\ for\ what\ the\ run\ left\ running:\ };
+    answer( { title => 't', summary => 's' }, leave => qq{sleep 2; mkdir -p "\$TMPDIR/late"; touch '$late'} );
+    my $leaves = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/two', instructions => 'x' } );
+    is( $leaves->{state}, 'finished', 'a run that leaves a process behind finishes' ) or diag Mojo::Util::dumper $leaves->{result};
+    ok( -e $late, 'after the job waited for that process to end' );
+    is( scratch_left(), [], 'and then removed the scratch directory that the process wrote in' );
+    like(
+        [ map { $_->{message} } @{ $leaves->{notes}{log} // [] } ],
+        bag { item qr{\A${waited}/bin/sh\ -c\ sleep\ 2;}; etc },
+        'and the job notes how long it waited, and for what'
     );
 
     # A worker that is killed leaves the directory of its job.

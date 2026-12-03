@@ -94,4 +94,17 @@ if ( $ENV{FAKE_CLAUDE_COMMIT} ) {
     }
     IPC::Run::run( [ qw{git commit --quiet --allow-empty -m}, 'fake change' ], '>', \$out, '2>', \$err ) or die "git commit: $err";
 }
+
+# FAKE_CLAUDE_LEAVE is a shell command that the run starts in the background,
+# with no standard streams, and does not wait for, as the post-commit hook of
+# App-Clod leaves its refresh.
+if ( my $leave = $ENV{FAKE_CLAUDE_LEAVE} ) {
+    my $pid = fork // die "fork: $!";
+    if ( !$pid ) {
+        open STDIN,  '<', '/dev/null' or die "stdin: $!";
+        open STDOUT, '>', '/dev/null' or die "stdout: $!";
+        open STDERR, '>', '/dev/null' or die "stderr: $!";
+        exec '/bin/sh', '-c', $leave or die "exec: $!";    ## no critic (logicLAB::ProhibitShellDispatch) the command stands in for a hook that a run leaves running
+    }
+}
 exit( $ENV{FAKE_CLAUDE_EXIT} // 0 );
