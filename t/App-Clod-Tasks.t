@@ -341,6 +341,14 @@ subtest 'make_scratch and remove_work' => sub {
     my $claude = Test::MockModule->new('App::Clod::Claude');
     $claude->redefine( as_account_run => sub ( $self, @cmd ) { push @as_account, "@cmd"; return $run->( $self, @cmd ) } );
 
+    my $made = App::Clod::Tasks::make_scratch( $config, $root );
+    is( $made,                         match qr/\A$SCRATCH_PATH\z/,          'a scratch directory is made under the base' );
+    is( ( stat $made )[2] & oct(7777), oct(710),                             'which the group of the account of claude can enter and cannot list, as the fetch of a scratch guest needs' );
+    is( $as_account[-1],               match qr/\Achmod\ 0710\ \Q$made\E\z/, 'set by the account that owns it' );
+    App::Clod::Tasks::remove_work( $config, $root->make_path );
+    is( scratch_left(), [], 'and remove_work removes it' );
+    $root->make_path;
+
     $root->child($App::Clod::Tasks::SCRATCH)->spew('in the way');
     like( dies { App::Clod::Tasks::make_scratch( $config, $root ) }, qr/\Acannot\ link\ the\ scratch\ directory\ .*:\ File\ exists/, 'a scratch directory that cannot be linked from the directory of the job dies' );
     is( scratch_left(),  [],                                       'and is removed again, so that nothing under /tmp outlives the job' );

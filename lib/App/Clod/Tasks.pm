@@ -1406,6 +1406,11 @@ command under a directory that another account owns, and the tests of a
 spoke that run that code run as the account of the run, under its
 C<TMPDIR>.
 
+The directory has mode 0710, so the group of the account of the run can
+enter it and cannot list it.  The account that the guests of a scratch
+configuration of trog-provisioner fetch their payload as is in that group,
+and the payload is under the directory.
+
 Returns Str, the absolute path of the scratch directory.
 
     my $scratch = App::Clod::Tasks::make_scratch( $config, $root );
@@ -1417,6 +1422,7 @@ our $SCRATCH_BASE = '/tmp';
 sub make_scratch ( $config, $root ) {
     my $claude = claude($config);
     chomp( my $dir = $claude->as_account_run( qw{mktemp -d}, "$SCRATCH_BASE/clod-scratch.XXXXXXXXXX" ) );
+    $claude->as_account_run( qw{chmod 0710}, $dir );
     return $dir if symlink $dir, $root->child($SCRATCH);
     my $why = $!;
     warn "could not remove $dir: $@" if !eval { $claude->as_account_run( qw{rm -rf --}, $dir ); 1 };
