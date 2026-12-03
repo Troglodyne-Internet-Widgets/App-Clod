@@ -80,30 +80,40 @@ subtest install_needed => sub {
     my $lib     = $tmp->child('harness-lib');
     my $already = $lib->child(qw{lib perl5 Already})->make_path;
     $already->child('There.pm')->spew("package Already::There;\n1;\n");
-    local @App::Clod::Deps::DZIL = fake_dzil( "Some::Plugin = 0.004\n", "Mojolicious\nAlready::There\nNot::Installed::Anywhere\nperl\n" );
-    local $ENV{PERL5LIB} = '/bogus/worker-lib';
+    my $agent     = $tmp->child('agent-lib');
+    my $agent_has = $agent->child(qw{lib perl5 Agent})->make_path;
+    $agent_has->child('Has.pm')->spew("package Agent::Has;\n1;\n");
+    my $worker      = $tmp->child(qw{worker-lib lib perl5});
+    my $worker_only = $worker->child('Worker')->make_path;
+    $worker_only->child('Only.pm')->spew("package Worker::Only;\n1;\n");
+    local @App::Clod::Deps::DZIL = fake_dzil( "Some::Plugin = 0.004\n", "Carp\nAlready::There\nAgent::Has\nWorker::Only\nNot::Installed::Anywhere\nperl\n" );
+    local $ENV{PERL5LIB}         = "$worker";
+    local @INC                   = ( @INC, "$worker" );
 
-    is( [ App::Clod::Deps::install_needed( $lib, $checkout ) ], [], 'a checkout with no dist.ini needs nothing' );
-    is( logged('dzil-both'),                                    [], 'and asks dzil nothing' );
+    is( [ App::Clod::Deps::install_needed( $lib, $checkout, $agent ) ], [], 'a checkout with no dist.ini needs nothing' );
+    is( logged('dzil-both'),                                            [], 'and asks dzil nothing' );
 
     $checkout->child('dist.ini')->spew("name = Bogus\n");
     is(
-        [ App::Clod::Deps::install_needed( $lib, $checkout ) ],
-        [ 'Some::Plugin~0.004', 'Not::Installed::Anywhere' ],
-        'with one, what dzil cannot load to build is installed, and then each module that neither the lib nor @INC has'
+        [ App::Clod::Deps::install_needed( $lib, $checkout, $agent ) ],
+        [qw{Some::Plugin~0.004 Worker::Only Not::Installed::Anywhere}],
+        'with one, what dzil cannot load to build is installed, and then each module that neither the libs nor the perl has, though the worker has one of them'
     );
     is(
         logged('dzil-both'),
-        [ "$checkout authordeps --versions --missing PERL5LIB=$lib/lib/perl5:/bogus/worker-lib", "$checkout listdeps PERL5LIB=$lib/lib/perl5:/bogus/worker-lib" ],
-        'dzil asks what is missing to build before it lists the prerequisites, each time with the lib before the PERL5LIB of the worker, so that it loads what the lib has'
+        [ "$checkout authordeps --versions --missing PERL5LIB=$agent/lib/perl5:$lib/lib/perl5", "$checkout listdeps PERL5LIB=$agent/lib/perl5:$lib/lib/perl5" ],
+        'dzil asks what is missing to build before it lists the prerequisites, each time with the libs that the reader has, in order, and not the PERL5LIB of the worker, which the agent cannot read'
     );
-    like( logged('cpm'), [ qr{\ -L\ \Q$lib\E\ Some::Plugin~0[.]004\z}, qr{\ -L\ \Q$lib\E\ Not::Installed::Anywhere\z} ], 'into the lib, the plugins first' );
+    like( logged('cpm'), [ qr{\ -L\ \Q$lib\E\ Some::Plugin~0[.]004\z}, qr{\ -L\ \Q$lib\E\ Worker::Only\ Not::Installed::Anywhere\z} ], 'into the lib, the plugins first' );
     ok( -e $lib->child('.lock'), 'under a lock inside the lib, which every worker shares' );
 
-    local @App::Clod::Deps::DZIL = fake_dzil( q{}, "Mojolicious\nAlready::There\n" );
-    is( [ App::Clod::Deps::install_needed( $lib, $checkout ) ], [], 'and with everything there, nothing is' );
-    is( logged('cpm'),                                          [], 'and cpm does not run' );
+    local @App::Clod::Deps::DZIL = fake_dzil( q{}, "Carp\nAlready::There\nAgent::Has\n" );
+    is( [ App::Clod::Deps::install_needed( $lib, $checkout, $agent ) ], [], 'and with everything there, nothing is' );
+    is( logged('cpm'),                                                  [], 'and cpm does not run' );
     logged('dzil-both');
+    is( [ App::Clod::Deps::install_needed( $lib, $checkout ) ], ['Agent::Has'],                                                      'but a reader with only the lib lacks what the other lib has' );
+    is( logged('dzil-both')->[0],                               "$checkout authordeps --versions --missing PERL5LIB=$lib/lib/perl5", 'and dzil runs with only that lib' );
+    logged('cpm');
     $checkout->child('dist.ini')->remove;
 };
 
@@ -143,7 +153,7 @@ subtest missing => sub {
 
 subtest install_programs => sub {
     my $lib = $tmp->child('programs-lib');
-    is( [ App::Clod::Deps::stale_programs("$lib") ], [qw{clod-cpm clod-skill-edits}], 'an agent lib without the programs lacks each of them' );
+    is( [ App::Clod::Deps::stale_programs("$lib") ], [qw{clod-cpm clod-skill-edits clod-wait-leftovers}], 'an agent lib without the programs lacks each of them' );
     App::Clod::Deps::install_programs("$lib");
     is( [ App::Clod::Deps::stale_programs("$lib") ], [], 'and has them once they are installed' );
     my $cpm = $lib->child(qw{bin clod-cpm});

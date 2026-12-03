@@ -1,0 +1,126 @@
+#!/usr/bin/env perl
+use 5.040;
+use warnings FATAL => 'all';
+use re '/aasx';
+
+# PODNAME: clod-wait-leftovers
+# ABSTRACT: Wait for what a claude run left running in its directories, and stop it after a time
+
+# Only core modules, because it runs with an empty environment: see
+# program_args in App::Clod::Claude.
+use Cwd         ();
+use List::Util  ();
+use Time::HiRes ();
+
+# Seconds between a TERM and a KILL.
+my $GRACE = 10;
+
+my ( $seconds, @dirs ) = @ARGV;
+die "usage: clod-wait-leftovers SECONDS DIR...\n" if !defined $seconds || $seconds !~ m{\A\d+\z} || !@dirs;
+my @real = grep { defined } map { local ($_) = $_; Cwd::realpath($_) } @dirs;
+
+# Whether $path is one of @real, or under one.
+sub inside ($path) {
+    return 0 if !defined $path;
+    return List::Util::any { $path eq $_ || index( $path, "$_/" ) == 0 } @real;
+}
+
+# The whole of the file $file of /proc, or undef when it cannot be read.
+sub proc_file ($file) {
+    open my $fh, '<', $file or return;
+    my $text = do { local $/ = undef; readline $fh }
+      // q{};
+    close $fh or return;
+    return $text;
+}
+
+# The TMPDIR of the process $pid, as a real path when it exists.
+sub tmpdir_of ($pid) {
+    my $environ = proc_file("/proc/$pid/environ") // return;
+    my ($dir)   = map { substr $_, length 'TMPDIR=' } grep { index( $_, 'TMPDIR=' ) == 0 } split m{\0}, $environ;
+    return if !defined $dir;
+    return Cwd::realpath($dir) // $dir;
+}
+
+# The command line of the process $pid, for a person to read.
+sub command_of ($pid) {
+    my $cmdline = proc_file("/proc/$pid/cmdline") // return '(gone)';
+    return join q{ }, split m{\0}, $cmdline;
+}
+
+# The command line of each process that leftovers found, as it was then.  A
+# process that ended has none, even before it is reaped.
+my %COMMAND;
+
+# The processes of this account, other than this one, that work in one of
+# @real or keep their temporary files there.  A child inherits both, so each
+# child of such a process counts too.
+sub leftovers () {
+    my @pids;
+    for my $pid ( map { substr $_, length '/proc/' } glob '/proc/[0-9]*' ) {
+        next if $pid == $$;
+        my @stat = stat "/proc/$pid" or next;
+        next if $stat[4] != $<;
+        my $cwd = readlink "/proc/$pid/cwd";
+        my $tmp = tmpdir_of($pid);
+        next if !inside($cwd) && !inside($tmp);
+        $COMMAND{$pid} //= command_of($pid);
+        push @pids, $pid;
+    }
+    my @sorted = sort { $a <=> $b } @pids;
+    return @sorted;
+}
+
+# Scans for leftovers each second until there are none, or $limit seconds
+# after $start.  What is left then.
+sub wait_until ( $start, $limit ) {
+    my @left = leftovers();
+    while ( @left && Time::HiRes::time() - $start < $limit ) {
+        Time::HiRes::sleep(1);
+        @left = leftovers();
+    }
+    return @left;
+}
+
+sub tell_of ( $what, @pids ) {
+    say "$what", join '; ', map { $COMMAND{$_} } @pids or die "Cannot print: $!\n";
+    return;
+}
+
+exit 0 if !@real;
+my $start = Time::HiRes::time();
+exit 0 if !leftovers();
+my @left   = wait_until( $start, $seconds );
+my $waited = int( Time::HiRes::time() - $start );
+if ( !@left ) {
+    tell_of( "waited ${waited}s for what the run left running: ", sort { $a <=> $b } keys %COMMAND );
+    exit 0;
+}
+tell_of( "stopped after ${waited}s: ", @left );
+kill 'TERM', @left;
+@left = wait_until( Time::HiRes::time(), $GRACE );
+exit 0 if !@left;
+tell_of( 'killed: ', @left );
+kill 'KILL', @left;
+exit 0;
+
+__END__
+
+=head1 SYNOPSIS
+
+    /usr/bin/env -i perl clod-wait-leftovers SECONDS DIR...
+
+=head1 DESCRIPTION
+
+Waits up to SECONDS for each process of its own account whose directory, or
+whose C<TMPDIR>, is one of the directories that follow SECONDS, or under one, and then stops each one that
+is left: a TERM, and a KILL ten seconds later.  It prints one line that says
+how long it waited and for what, or a line for what it stopped and what it
+killed, and nothing when there was no such process.
+
+L<App::Clod::Tasks/wait_leftovers> runs it as the account of a claude run,
+with the directory of the job and its scratch directory, before it removes
+them.  It reads F</proc>, where an account can read the directory and the
+environment of its own processes only.
+
+=cut

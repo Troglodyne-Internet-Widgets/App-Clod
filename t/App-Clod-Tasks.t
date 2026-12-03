@@ -153,7 +153,9 @@ $r->get('/search/issues')->to(
         my ($owner) = $q =~ m{user:(\S+)};
         return $c->render( json => { message => 'API rate limit exceeded' }, status => 403 ) if $state{search_fail}{$owner};
         my ($what) = grep { index( $q, $state{search_kinds}{$_} ) >= 0 } sort keys %{ $state{search_kinds} // {} };
+        push @{ $state{search_pages} }, $c->param('per_page');
         my @items = grep { $_->{repository_url} =~ m{/repos/\Q$owner\E/} } @{ $state{found}{ $what // q{} } // [] };
+        @items = grep { $_->{repository_url} !~ m{/private\z} } @items if index( $q, 'is:public' ) >= 0;
         $c->render( json => { total_count => scalar @items, items => \@items } );
     }
 );
@@ -273,6 +275,7 @@ sub answer ( $structured, %env ) {
     $fake{FAKE_CLAUDE_DETACH}                    = $env{detach}    if $env{detach};
     $fake{FAKE_CLAUDE_REBASE}                    = $env{rebase}    if $env{rebase};
     $fake{FAKE_CLAUDE_SEAL}                      = $env{seal}      if $env{seal};
+    $fake{FAKE_CLAUDE_LEAVE}                     = $env{leave}     if $env{leave};
     return;
 }
 
@@ -337,6 +340,14 @@ subtest 'make_scratch and remove_work' => sub {
     my $run    = \&App::Clod::Claude::as_account_run;
     my $claude = Test::MockModule->new('App::Clod::Claude');
     $claude->redefine( as_account_run => sub ( $self, @cmd ) { push @as_account, "@cmd"; return $run->( $self, @cmd ) } );
+
+    my $made = App::Clod::Tasks::make_scratch( $config, $root );
+    is( $made,                         match qr/\A$SCRATCH_PATH\z/,          'a scratch directory is made under the base' );
+    is( ( stat $made )[2] & oct(7777), oct(710),                             'which the group of the account of claude can enter and cannot list, as the fetch of a scratch guest needs' );
+    is( $as_account[-1],               match qr/\Achmod\ 0710\ \Q$made\E\z/, 'set by the account that owns it' );
+    App::Clod::Tasks::remove_work( $config, $root->make_path );
+    is( scratch_left(), [], 'and remove_work removes it' );
+    $root->make_path;
 
     $root->child($App::Clod::Tasks::SCRATCH)->spew('in the way');
     like( dies { App::Clod::Tasks::make_scratch( $config, $root ) }, qr/\Acannot\ link\ the\ scratch\ directory\ .*:\ File\ exists/, 'a scratch directory that cannot be linked from the directory of the job dies' );
@@ -1460,6 +1471,21 @@ subtest 'the rules that a repository declares in clod.json' => sub {
         'the job notes a path that it leaves out, and a cleanup that failed, and the next cleanup still runs'
     );
 
+    # A run that leaves a process behind, which still writes in its scratch
+    # directory after the run ends, as the refresh of a post-commit hook does.
+    my $late   = $tmp->child('late-done');
+    my $waited = qr{waited\ \d+s\ for\ what\ the\ run\ left\ running:\ };
+    answer( { title => 't', summary => 's' }, leave => qq{sleep 2; mkdir -p "\$TMPDIR/late"; touch '$late'} );
+    my $leaves = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/two', instructions => 'x' } );
+    is( $leaves->{state}, 'finished', 'a run that leaves a process behind finishes' ) or diag Mojo::Util::dumper $leaves->{result};
+    ok( -e $late, 'after the job waited for that process to end' );
+    is( scratch_left(), [], 'and then removed the scratch directory that the process wrote in' );
+    like(
+        [ map { $_->{message} } @{ $leaves->{notes}{log} // [] } ],
+        bag { item qr{\A${waited}/bin/sh\ -c\ sleep\ 2;}; etc },
+        'and the job notes how long it waited, and for what'
+    );
+
     # A worker that is killed leaves the directory of its job.
     $cleaned->remove;
     my $tasks = Test::MockModule->new('App::Clod::Tasks');
@@ -1741,7 +1767,7 @@ subtest harness_fix => sub {
     my ( @asked, @committed_with, %umask );
     my $deps  = Test::MockModule->new('App::Clod::Deps');
     my $spoke = Test::MockModule->new('App::Clod::Spoke');
-    $deps->redefine( install_needed => sub ( $lib, $tree ) { push @asked, [ $lib, "$tree" ]; $umask{install} = umask; return qw{Plack::MIME} } );
+    $deps->redefine( install_needed => sub ( $lib, $tree, @seen ) { push @asked, [ $lib, "$tree", @seen ]; $umask{install} = umask; return qw{Plack::MIME} } );
     my $commit = $spoke->original('commit');
     $spoke->redefine(
         commit => sub (@args) {
@@ -1756,8 +1782,8 @@ subtest harness_fix => sub {
     my ( $bot_lib, $bot_path ) = map { $_ // q{} } @ENV{qw{PERL5LIB PATH}};
     @calls = ();
     my $installed = run_job( harness_fix => { %$args, repo => 'Test-Org/one' } );
-    is( $installed->{state}, 'finished', 'a fix in a spoke that needs modules finishes' ) or diag Mojo::Util::dumper $installed->{result};
-    like( \@asked, [ [ "$lib{'harness-lib'}", qr{/Test-Org/one\z} ] ], 'after it installs what the spoke needs into the harness lib, which only the worker can write' );
+    is( $installed->{state}, 'finished',                                                                     'a fix in a spoke that needs modules finishes' ) or diag Mojo::Util::dumper $installed->{result};
+    is( \@asked,             [ [ "$lib{'harness-lib'}", match(qr{/Test-Org/one\z}), "$lib{'agent-lib'}" ] ], 'after it installs what the spoke needs into the harness lib, which only the worker can write' );
     is(
         \@committed_with,
         [ { PERL5LIB => join( q{:}, grep { $_ ne q{} } $bot_lib, "$lib{'agent-lib'}/lib/perl5", "$lib{'harness-lib'}/lib/perl5" ), PATH => join( q{:}, grep { $_ ne q{} } $bot_path, "$lib{'agent-lib'}/bin", "$lib{'harness-lib'}/bin" ) } ],
@@ -2179,6 +2205,47 @@ subtest 'the agent lib' => sub {
     is( App::Clod::Tasks::claude($config)->own_lib, '/bogus/own-lib', 'and with the own lib of the agent' );
     delete $config->{agent_own_lib};
     delete $config->{agent_lib};
+    $minion->reset( { all => 1 } );
+};
+
+subtest 'a spoke run gets what its spoke needs' => sub {
+    %state = ();
+    @calls = ();
+    my $config = $app->clod_config;
+    my ( @asked, @libs );
+    my $deps = Test::MockModule->new('App::Clod::Deps');
+    $deps->redefine( install_needed => sub ( $lib, $tree, @seen ) { push @asked, [ $lib, "$tree", @seen ]; return qw{Dist::Zilla::Plugin::Bogus} } );
+    my $claude = Test::MockModule->new('App::Clod::Claude');
+    my $run    = $claude->original('run');
+    $claude->redefine( run => sub ( $self, %run ) { push @libs, $self->spoke_lib; return $run->( $self, %run ) } );
+
+    my $harness = $tmp->child('spoke-run-libs/harness-lib');
+    my $agent   = $tmp->child('spoke-run-libs/agent-lib')->make_path;
+    $config->{harness_lib} = "$harness";
+    $config->{agent_lib}   = "$agent";
+    answer( { title => 't', summary => 's' }, commit => 1 );
+    my $fixed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    is( $fixed->{state}, 'finished',                                               'the fix finishes' ) or diag Mojo::Util::dumper $fixed->{result};
+    is( \@asked,         [ [ "$harness", match(qr{/Test-Org/one\z}), "$agent" ] ], 'after it installs into the harness lib what the spoke needs and the run cannot load from the lib of the agent' );
+    is( \@libs,          ["$harness"],                                             'and the claude run gets that lib' );
+    delete $config->{agent_lib};
+    my $installed = qr/installed\ Dist::Zilla::Plugin::Bogus/;
+    like( $fixed->{notes}{log}, bag { item { message => qr/$installed\ into\ the\ harness\ lib/ }; etc }, 'and the job notes what it installed' );
+
+    ( @asked, @libs ) = ();
+    chmod 0777, "$harness" or die "chmod $harness: $!";
+    answer( { title => 't', summary => 's' }, commit => 1 );
+    my $exposed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    is( [ $exposed->{state}, \@asked, \@libs ], [ 'finished', [], [undef] ], 'a harness lib that another account can write gets nothing installed, and the run goes on without it' );
+    my $no_lib = qr/no\ lib\ of\ what\ the\ spoke\ needs:/;
+    like( $exposed->{notes}{log}, bag { item { message => qr/$no_lib.*every\ account\ can\ write/ }; etc }, 'and the job says why' );
+    chmod 0750, "$harness" or die "chmod $harness: $!";
+
+    ( @asked, @libs ) = ();
+    delete $config->{harness_lib};
+    answer( { title => 't', summary => 's' }, commit => 1 );
+    my $none = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    is( [ $none->{state}, \@asked, \@libs ], [ 'finished', [], [undef] ], 'without a harness lib, it installs nothing, and the run has no such lib' );
     $minion->reset( { all => 1 } );
 };
 
@@ -2615,9 +2682,25 @@ subtest 'a branch that needs system packages' => sub {
 
 subtest assigned_sweep => sub {
     %state = ();
-    my $info = run_job('assigned_sweep');
-    is( scalar @{ $info->{result}{issues} }, 2,              'the assigned issues of each spoke are listed' );
-    is( $info->{result}{issues}[0]{repo},    'Test-Org/one', 'with their repo' );
+    my $item = sub ( $repo, $number, %more ) { return { number => $number, title => "Assigned $number", html_url => "https://test.test/$repo/$number", updated_at => 'today', repository_url => "https://api.test.test/repos/$repo", %more } };
+    $state{search_kinds} = { assigned => "is:open assignee:$BOT" };
+    $state{found}        = { assigned => [ $item->( 'Test-Org/one', 1 ), $item->( 'Test-Org/two', 2, pull_request => {} ), $item->( 'Test-Org/private', 3 ) ] };
+    my $swept = run_job('assigned_sweep')->{result};
+    is(
+        $swept->{issues},
+        [
+            { repo => 'Test-Org/one', number => 1, title => 'Assigned 1', url => 'https://test.test/Test-Org/one/1', is_pr => 0, updated_at => 'today' },
+            { repo => 'Test-Org/two', number => 2, title => 'Assigned 2', url => 'https://test.test/Test-Org/two/2', is_pr => 1, updated_at => 'today' },
+        ],
+        'the issues and pull requests assigned to the bot in the spokes are listed, and not those of another repository of the owner'
+    );
+    is( $state{searches}, ["user:Test-Org is:open assignee:$BOT"], 'from one search for each owner, and not a listing for each spoke' );
+    is( $swept->{errors}, {},                                      'and nothing failed' );
+
+    $state{search_fail}{'Test-Org'} = 1;
+    my $failed = run_job('assigned_sweep')->{result};
+    like( $failed->{errors}{'Test-Org'}, qr/403/, 'an owner whose search fails is recorded' );
+    is( $failed->{issues}, [], 'and lists nothing' );
 };
 
 subtest activity_sweep => sub {
@@ -2646,6 +2729,16 @@ subtest activity_sweep => sub {
     like( $failed->{errors}{'Test-Org'}, qr/403/, 'an owner whose search fails is recorded' );
     is( [ @{$failed}{qw{unassigned opened_7d merged_7d}} ], [ 0, 0, 0 ], 'and adds nothing' );
     ok( App::Clod::Tasks::last_result( $minion, 'activity_sweep' ), 'the last result is there for the dashboard' );
+
+    delete $state{search_fail};
+    delete @state{qw{searches search_pages}};
+    my $config = $app->clod_config;
+    $config->{spoke_orgs} = ['test-org'];
+    my $counted = run_job('activity_sweep')->{result};
+    delete $config->{spoke_orgs};
+    is( [ @{$counted}{qw{unassigned opened_7d merged_7d}} ],                                         [ 2, 1, 2 ], 'for an owner of spoke_orgs, compared without case, each count is over its public repositories' );
+    is( scalar( grep { m{\Auser:Test-Org\ is:public\ archived:false\ is:} } @{ $state{searches} } ), 3,           'which each search asks for, because those are its spokes' );
+    is( $state{search_pages},                                                                        [ 1, 1, 1 ], 'and reads one item of each, because the total_count of GitHub is the count' );
 };
 
 subtest spoke_sweep => sub {

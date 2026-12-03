@@ -151,12 +151,24 @@ run in C<acceptEdits> could also edit.
 
 has lib => undef;
 
+=attr spoke_lib
+
+A local lib that holds what the spoke of the run needs to build and to run,
+such as C<harness_lib> of F<clod.conf>, which the worker fills and the agent
+cannot write.  It comes after L</lib> on C<PERL5LIB> and C<PATH>, so that it
+cannot replace a tool of the agent, and before L</own_lib>, so that a module
+that the agent installs cannot replace one of it.  Default none.
+
+=cut
+
+has spoke_lib => undef;
+
 =attr own_lib
 
 A local lib that the agent may install into, such as C<agent_own_lib> of
-F<clod.conf>.  It comes after L</lib> on C<PERL5LIB>, with its F<bin> after
-that of L</lib> on C<PATH>, so that it adds modules and cannot replace one of
-L</lib>.  C<CLOD_OWN_LIB> names it, for F<clod-cpm>.  Default none.
+F<clod.conf>.  It comes after L</lib> and L</spoke_lib> on C<PERL5LIB>, with
+its F<bin> after theirs on C<PATH>, so that it adds modules and cannot replace
+one of theirs.  C<CLOD_OWN_LIB> names it, for F<clod-cpm>.  Default none.
 
 =cut
 
@@ -164,8 +176,9 @@ has own_lib => undef;
 
 =method run_env
 
-The C<PATH> and C<PERL5LIB> that claude runs with, as a hash, from L</lib>
-and L</own_lib>, and C<CLOD_OWN_LIB> with an L</own_lib>.
+The C<PATH> and C<PERL5LIB> that claude runs with, as a hash, from L</lib>,
+L</spoke_lib> and L</own_lib>, in that order, and C<CLOD_OWN_LIB> with an
+L</own_lib>.
 
 Returns Str, each name and value of the hash in turn, in list context.
 
@@ -174,7 +187,7 @@ Returns Str, each name and value of the hash in turn, in list context.
 =cut
 
 sub run_env ($self) {
-    my @libs = grep { defined } $self->lib, $self->own_lib;
+    my @libs = grep { defined } $self->lib, $self->spoke_lib, $self->own_lib;
     my $path = join q{:}, ( map { "$_/bin" } @libs ), $ENV{PATH} // ();
     return ( PATH => $path ) if !@libs;
     my %env = ( PATH => $path, PERL5LIB => join q{:}, map { "$_/lib/perl5" } @libs );
@@ -221,9 +234,26 @@ Returns Str, the settings as JSON.
 =cut
 
 sub skill_settings ( $self, $dir ) {
-    my $hook = defined $self->lib ? Mojo::File->new( $self->lib, 'bin', $SKILL_HOOK ) : App::Clod::share_dir()->child( 'agent-bin', $SKILL_HOOK );
-    my $run  = { type => 'command', command => '/usr/bin/env', args => [ '-i', $^X, "$hook", Mojo::File->new($dir)->to_abs->to_string ] };
+    my $run = { type => 'command', command => '/usr/bin/env', args => [ $self->program_args($SKILL_HOOK), Mojo::File->new($dir)->to_abs->to_string ] };
     return Mojo::JSON::encode_json( { hooks => { PermissionRequest => [ { matcher => 'Edit|Write', hooks => [$run] } ] } } );
+}
+
+=method program_args
+
+C<($name)>.  The arguments to F</usr/bin/env> that run the perl program
+C<$name> of F<share/agent-bin> as L</THE SKILLS OF A WORK TREE> describes:
+from the F<bin> of L</lib>, or from F<share> with no L</lib>, on C<$^X>, with
+an empty environment.
+
+Returns Str, each argument, in list context.
+
+    my @cmd = ( '/usr/bin/env', $claude->program_args('clod-wait-leftovers'), 60, $dir );
+
+=cut
+
+sub program_args ( $self, $name ) {
+    my $program = defined $self->lib ? Mojo::File->new( $self->lib, 'bin', $name ) : App::Clod::share_dir()->child( 'agent-bin', $name );
+    return ( '-i', $^X, "$program" );
 }
 
 =method child_env

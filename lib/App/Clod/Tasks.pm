@@ -461,7 +461,10 @@ sub retry_after ( $job, $delay ) {
 
 C<($job, $config, %run)>.  Runs claude as L<App::Clod::Claude/run> does, with
 the L</system_text> of the job's task as C<system>, and writes its progress to
-the job notes.  The run writes its transcript to the L</evidence> of the
+the job notes.  For a task of C<%SPOKE_TASKS>, it first installs what the spoke
+in C<dir> needs, as L</spoke_deps> does, and the run gets that lib as its
+L<App::Clod::Claude/spoke_lib>.  A lib that the agent could change is noted,
+and the run goes on without it.  The run writes its transcript to the L</evidence> of the
 job, which starts with the directory, the prompt, and the argument list of
 claude, as L<App::Clod::Claude/command> builds it.  With telemetry
 configured, the run gets the L</telemetry_attributes> of the job.  Returns
@@ -480,6 +483,11 @@ sub run_claude ( $job, $config, %run ) {
     my $minion = $job->minion;
     return retry_after( $job, 600 ) if App::Clod::Budget::paused($minion);
     my $claude = claude($config);
+    if ( $SPOKE_TASKS{ $job->task } ) {
+        my $lib = eval { spoke_deps( $job, $config, $run{dir} ) };
+        log_note( $job, 'the run gets no lib of what the spoke needs: ' . ( split m{\n}, $@ )[0] ) if $@;
+        $claude->spoke_lib($lib)                                                                   if defined $lib;
+    }
     $claude->env( { %{ $claude->env }, OTEL_RESOURCE_ATTRIBUTES => telemetry_attributes( $job, $config->{otel} ) } ) if %{ $config->{otel} };
     my %args    = ( system => system_text( $config, $job->task ), %run );
     my $record  = evidence( $job, $config )->recorder( task => $job->task, dir => "$run{dir}", prompt => $run{prompt}, command => $claude->command(%args) );
@@ -1375,6 +1383,7 @@ sub in_worktree ( $job, $config, $repo, $how, $work ) {
         $work->( $spoke, $tree, { add_dirs => [ map { "$_->{dir}" } @checkouts ], note => tools_note( \@checkouts ), checkouts => [@made], scratch => $scratch } );
     };
     my $err = $@;
+    wait_leftovers( $job, $config, $root );
     clean_up( $job, $config, $root, @made );
     remove_work( $config, $root, @made );
     die $err if $err;
@@ -1398,6 +1407,11 @@ command under a directory that another account owns, and the tests of a
 spoke that run that code run as the account of the run, under its
 C<TMPDIR>.
 
+The directory has mode 0710, so the group of the account of the run can
+enter it and cannot list it.  The account that the guests of a scratch
+configuration of trog-provisioner fetch their payload as is in that group,
+and the payload is under the directory.
+
 Returns Str, the absolute path of the scratch directory.
 
     my $scratch = App::Clod::Tasks::make_scratch( $config, $root );
@@ -1409,6 +1423,7 @@ our $SCRATCH_BASE = '/tmp';
 sub make_scratch ( $config, $root ) {
     my $claude = claude($config);
     chomp( my $dir = $claude->as_account_run( qw{mktemp -d}, "$SCRATCH_BASE/clod-scratch.XXXXXXXXXX" ) );
+    $claude->as_account_run( qw{chmod 0710}, $dir );
     return $dir if symlink $dir, $root->child($SCRATCH);
     my $why = $!;
     warn "could not remove $dir: $@" if !eval { $claude->as_account_run( qw{rm -rf --}, $dir ); 1 };
@@ -1459,6 +1474,43 @@ sub work_lock ( $repo, $how ) {
     return "pull:$repo#$how->{pull}" if $how->{pull};
     my $branch = $how->{branch} // $how->{existing} // $how->{detach} // $how->{onto} // die "a worktree of $repo names no branch to lock\n";
     return "branch:$repo:$branch";
+}
+
+=func wait_leftovers
+
+C<($job, $config, $root)>, the directory of a job under F<work/>.  Waits up to
+C<$LEFTOVER_SECONDS> for each process of the account that claude runs as whose
+directory, or whose C<TMPDIR>, is C<$root>, the scratch directory that
+L</scratch_of> finds, or a directory under one of them.  Then it stops what is
+left: a TERM, and a KILL ten seconds later.  F<clod-wait-leftovers> of
+F<share/agent-bin> does this, as that account, so it sees only the processes
+of that account, and of this job.
+
+A run can leave such a process when it ends, such as a git hook that
+continues in the background, or a command that claude started in the
+background.  L</clean_up> and L</remove_work> come after the wait, so they
+remove nothing that a process of the run still writes in.  The job notes how
+long it waited and for what, each process that it stopped, and a wait that
+failed.
+
+    App::Clod::Tasks::wait_leftovers( $job, $config, $root );
+
+=cut
+
+our $LEFTOVER_SECONDS = 1_800;
+
+my $LEFTOVERS = 'clod-wait-leftovers';
+
+sub wait_leftovers ( $job, $config, $root ) {
+    my $claude = claude($config);
+    my @dirs   = ( $root->to_abs->to_string, scratch_of($root) // () );
+    my $out    = eval { $claude->as_account_in( q{.}, $LEFTOVER_SECONDS + 60, '/usr/bin/env', $claude->program_args($LEFTOVERS), $LEFTOVER_SECONDS, @dirs ) };
+    if ( !defined $out ) {
+        log_note( $job, 'could not wait for what the run left running: ' . ( split m{\n}, $@ )[0] );
+        return;
+    }
+    for my $line ( split m{\n}, $out ) { log_note( $job, $line ) }
+    return;
 }
 
 =func clean_up
@@ -1598,6 +1650,7 @@ sub sweep_root ( $job, $config, $root ) {
         my $repo = $_->to_rel($root)->to_string;
         +{ repo => $repo, spoke => spoke( $config, $repo ), dir => $_ }
     } sort { $a cmp $b } grep { local ($_) = $_; -e $_->child('.git') } $root->list_tree( { dir => 1, max_depth => 2 } )->each;
+    wait_leftovers( $job, $config, $root );
     clean_up( $job, $config, $root, @checkouts );
     remove_work( $config, $root, @checkouts );
     return;
@@ -3391,17 +3444,48 @@ failed, after it set the umask back.
 my $HARNESS_TITLE  = 'Meet the harness standards';
 my $LEFT_TO_CLAUDE = 'A claude run of the bot now works on what is left for a person.';
 
+=func spoke_deps
+
+C<($job, $config, $tree)>.  Installs what the spoke in C<$tree> needs to build
+and to run into C<harness_lib>, as L<App::Clod::Deps/install_needed> does, and
+returns that lib.  What is missing is what a claude run cannot load, with
+C<agent_lib> and then C<harness_lib> on its C<PERL5LIB>.  So C<harness_lib>
+gets a module that only C<local_lib> of the worker has.  The job notes what it installed, and an install that fails,
+and the lib is still returned with what it has.  It makes C<harness_lib> with
+the umask of the caller.  These are CPAN modules only.  The system packages of
+a spoke go through L</packages_install>, which a person confirms.
+
+Returns Str or nothing: C<harness_lib>, or nothing when F<clod.conf> names
+none.  Dies before it installs anything when the agent could change the lib, as
+L<App::Clod::Spoke/exposed> says, because the worker runs what is in it.
+
+    my $lib = App::Clod::Tasks::spoke_deps( $job, $config, $tree );
+
+=cut
+
+sub spoke_deps ( $job, $config, $tree ) {
+    my $own = $config->{harness_lib} // return;
+    Mojo::File->new($own)->make_path;
+    my $why = App::Clod::Spoke::exposed( Mojo::File->new($own)->realpath->to_string );
+    die "Nothing is installed into $own, because $why\n" if defined $why;
+    my @installed = eval {
+        App::Clod::Deps::install_needed( $own, $tree, grep { defined } $config->{agent_lib} );
+    };
+    log_note( $job, 'could not install the prerequisites of the spoke into the harness lib: ' . ( split m{\n}, $@ )[0] ) if $@;
+    log_note( $job, "installed @installed into the harness lib" )                                                        if @installed;
+    return $own;
+}
+
 =func prerequisites_env
 
 C<($job, $config, $tree)>.  Installs what the spoke in C<$tree> needs into
-C<harness_lib>, as L<App::Clod::Deps/install_needed> does, and returns the
+C<harness_lib>, as L</spoke_deps> does, and returns the
 C<PERL5LIB> and C<PATH> that the hooks of the spoke need: those of the worker,
 then C<agent_lib>, then C<harness_lib>, each that exists.  So a commit of
 the bot runs the tests of a spoke whose modules the bot does not have, and its
 perlcritic finds the policies that the standards name, as in a claude run.
-The job notes what it installed, and an install that fails, and then the hooks
-run with what there is.  With neither lib, it installs nothing and returns
-nothing.
+The hooks run with what there is after an install that fails.  With neither
+lib, it installs nothing and returns nothing.
 
 The hooks, perltidy and perlcritic run as the worker with these paths.  So it
 makes C<harness_lib> with the umask of the caller, and dies before it installs
@@ -3417,19 +3501,14 @@ each a Str.  The list is empty with neither lib.
 =cut
 
 sub prerequisites_env ( $job, $config, $tree ) {
-    my $own = $config->{harness_lib};
-    Mojo::File->new($own)->make_path if defined $own;
+    Mojo::File->new( $config->{harness_lib} )->make_path if defined $config->{harness_lib};
     my @libs = grep { defined && -d } @$config{qw{agent_lib harness_lib}};
     return if !@libs;
     for my $lib (@libs) {
         my $why = App::Clod::Spoke::exposed( Mojo::File->new($lib)->realpath->to_string ) // next;
         die "The harness commit runs nothing from $lib, because $why\n";
     }
-    if ( defined $own ) {
-        my @installed = eval { App::Clod::Deps::install_needed( $own, $tree ) };
-        log_note( $job, 'could not install the prerequisites of the spoke into the harness lib: ' . ( split m{\n}, $@ )[0] ) if $@;
-        log_note( $job, "installed @installed into the harness lib" )                                                        if @installed;
-    }
+    spoke_deps( $job, $config, $tree );
     return (
         PERL5LIB => join( q{:}, grep { $_ ne q{} } $ENV{PERL5LIB} // q{}, map { "$_/lib/perl5" } @libs ),
         PATH     => join( q{:}, grep { $_ ne q{} } $ENV{PATH}     // q{}, map { "$_/bin" } @libs ),
@@ -4256,10 +4335,20 @@ sub refresh_references ( $job, $config ) {
     return $job->finish( { checked_at => time, refreshed => $refreshed, errors => \%errors } );
 }
 
+# The items of the search $query over the repositories of $owner that are in
+# %$spoke, each with repo, its Owner/Name.
+my sub spoke_items ( $gh, $spoke, $owner, $query ) {
+    return [ grep { $spoke->{ $_->{repo} } } map { +{ %$_, repo => ( $_->{repository_url} // q{} ) =~ s{\A.*/repos/}{}r } } @{ $gh->search_issues("user:$owner $query") } ];
+}
+
 =func assigned_sweep
 
 Every fifteen minutes.  Lists the open issues and pull requests assigned to the
-bot in every spoke.
+bot in every spoke, for the Work tab, which shows those that have no job.  It
+makes one search for each owner of a spoke and keeps the items of the spokes,
+as L</activity_sweep> does.  Its result has C<checked_at>, C<issues>, and
+C<errors>, a hash of owner to error.  The issues of an owner that fails are
+not listed.
 
 Returns Bool, what C<finish> or C<fail> of L<Minion::Job> returns: true when Minion stored the new state of the job.
 
@@ -4269,12 +4358,13 @@ Returns Bool, what C<finish> or C<fail> of L<Minion::Job> returns: true when Min
 
 sub assigned_sweep ( $job, $config ) {
     prune_history( $job->minion, q{assigned_sweep} );
-    my $gh = github($config);
+    my $gh    = github($config);
+    my %spoke = map { $_ => 1 } @{ spokes( $job->minion, $config ) };
     my ( @issues, %errors );
-    for my $repo ( @{ spokes( $job->minion, $config ) } ) {
-        my $list = eval { $gh->assigned_issues( $repo, $config->{bot} ) };
-        if ( !$list ) { $errors{$repo} = $@; next }
-        push @issues, map { { repo => $repo, number => $_->{number}, title => $_->{title}, url => $_->{html_url}, is_pr => $_->{pull_request} ? 1 : 0, updated_at => $_->{updated_at} } } @$list;
+    for my $owner ( List::Util::uniq( map { ( split m{/} )[0] } sort keys %spoke ) ) {
+        my $list = eval { spoke_items( $gh, \%spoke, $owner, "is:open assignee:$config->{bot}" ) };
+        if ( !$list ) { $errors{$owner} = $@; next }
+        push @issues, map { { repo => $_->{repo}, number => $_->{number}, title => $_->{title}, url => $_->{html_url}, is_pr => $_->{pull_request} ? 1 : 0, updated_at => $_->{updated_at} } } @$list;
     }
     return $job->finish( { checked_at => time, issues => \@issues, errors => \%errors } );
 }
@@ -4286,7 +4376,13 @@ that nobody is assigned to, the issues opened in the last seven days, and the
 pull requests merged in the last seven days.  Pull requests are not issues.
 It makes one search for each count and each owner of a spoke, and keeps the
 items of the spokes, because GitHub allows 30 searches a minute, and a search
-for each spoke went over that.  Its result has C<checked_at>, C<unassigned>,
+for each spoke went over that.  For an owner of C<spoke_orgs>, whose spokes are
+its public repositories that are not archived, the search says so with
+C<is:public archived:false>, and the sweep reads only the C<total_count>, one
+request for each count.  The search cannot leave out a fork, as the spokes
+do, so the issues and pull requests of a fork in such an organization count.  For
+another owner, the spokes can be a part of its repositories, so the sweep reads
+every item and keeps those of the spokes.  Its result has C<checked_at>, C<unassigned>,
 C<opened_7d>, C<merged_7d>, and C<errors>, a hash of owner to error.  An owner
 that fails adds nothing to any of the three counts.
 
@@ -4301,13 +4397,17 @@ sub activity_sweep ( $job, $config ) {
     my $gh    = github($config);
     my $since = POSIX::strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time - 7 * $DAY ) );
     my %query = ( unassigned => 'is:issue is:open no:assignee', opened_7d => "is:issue created:>=$since", merged_7d => "is:pr is:merged merged:>=$since" );
-    my %spoke = map { $_ => 1 } @{ spokes( $job->minion, $config ) };
+    my %spoke = map { $_     => 1 } @{ spokes( $job->minion, $config ) };
+    my %org   = map { fc($_) => 1 } @{ $config->{spoke_orgs} // [] };
     my ( %total, %errors );
     for my $owner ( List::Util::uniq( map { ( split m{/} )[0] } sort keys %spoke ) ) {
         my %count;
         my $ok = eval {
             for my $what ( sort keys %query ) {
-                $count{$what} = grep { $spoke{ ( $_->{repository_url} // q{} ) =~ s{\A.*/repos/}{}r } } @{ $gh->search_issues("user:$owner $query{$what}") };
+                $count{$what} =
+                    $org{ fc $owner }
+                  ? $gh->search_count("user:$owner is:public archived:false $query{$what}")
+                  : scalar @{ spoke_items( $gh, \%spoke, $owner, $query{$what} ) };
             }
             1;
         };

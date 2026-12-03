@@ -24,56 +24,65 @@ our @OUTDATED = ('cpan-outdated');
 # critic profiles of the standards.  App::Clod::Config lets a run use them.
 our @TOOLS = qw{Perl::Critic Perl::Tidy Devel::NYTProf Dist::Zilla::App::Command::podchecker};
 
-# The environment of this process, with the modules of the local lib $lib on
-# PERL5LIB, so that a dzil that runs with it loads the plugins installed there.
-my sub with_lib ($lib) {
-    return { %ENV, PERL5LIB => join q{:}, "$lib/lib/perl5", grep { defined && $_ ne q{} } $ENV{PERL5LIB} };
+# The environment of this process, with the modules of the local libs @libs on
+# PERL5LIB in place of those of the worker, so that dzil loads what a reader of
+# only those libs can load.
+my sub with_libs (@libs) {
+    return { %ENV, PERL5LIB => join q{:}, map { "$_/lib/perl5" } @libs };
+}
+
+# The directories of the modules of each local lib of @libs, for this
+# architecture and for every architecture.
+my sub lib_dirs (@libs) {
+    return map { ( "$_/lib/perl5/$Config::Config{archname}", "$_/lib/perl5" ) } @libs;
 }
 
 =func listdeps
 
-C<($checkout, $lib)>.  The modules that the distribution in C<$checkout>
-needs, as C<dzil listdeps> names them, without C<perl>.  C<$lib> is optional.
-With it, C<dzil> runs with the modules of that local lib on C<PERL5LIB>, so
-it finds the plugins that were installed there.
+C<($checkout, @libs)>.  The modules that the distribution in C<$checkout>
+needs, as C<dzil listdeps> names them, without C<perl>.  Each of C<@libs> is
+a local lib, and they are optional.  With them, C<dzil> runs with only their
+modules on C<PERL5LIB>, and not those of the worker.  So it finds the plugins
+that were installed there.
 
 Returns a list of Str, the names of the modules.  Dies as L</run> does when
 C<dzil listdeps> fails, which it does when a plugin of F<dist.ini> is not
 installed.
 
     my @modules = App::Clod::Deps::listdeps($checkout);
-    my @modules = App::Clod::Deps::listdeps( $checkout, $lib );
+    my @modules = App::Clod::Deps::listdeps( $checkout, $agent_lib, $lib );
 
 =cut
 
-sub listdeps ( $checkout, $lib = undef ) {
-    return grep { $_ ne q{} && $_ ne 'perl' } split m{\n}, run( { dir => "$checkout", ( defined $lib ? ( env => with_lib($lib) ) : () ) }, @DZIL, 'listdeps' );
+sub listdeps ( $checkout, @libs ) {
+    return grep { $_ ne q{} && $_ ne 'perl' } split m{\n}, run( { dir => "$checkout", ( @libs ? ( env => with_libs(@libs) ) : () ) }, @DZIL, 'listdeps' );
 }
 
 =func authordeps
 
-C<($checkout, $lib)>.  What C<dzil> needs to build the distribution in C<$checkout>:
+C<($checkout, @libs)>.  What C<dzil> needs to build the distribution in C<$checkout>:
 the plugins of its F<dist.ini>, and the modules of its C<; authordep> lines,
 as C<dzil authordeps> names them.  Each comes with its version in the syntax of
 cpm, such as C<Foo~1.2>, when F<dist.ini> asks for one.  C<dzil authordeps>
 reads F<dist.ini> and loads no plugin, so it works when the plugins are
 missing, and L</listdeps> does not.
 
-C<$lib> is optional.  With it, the list has only what C<dzil> cannot load at
-the version that F<dist.ini> asks for, when it runs with the modules of that
-local lib on C<PERL5LIB>, as C<dzil authordeps --missing> finds it.
+Each of C<@libs> is a local lib, and they are optional.  With them, the list
+has only what C<dzil> cannot load at the version that F<dist.ini> asks for,
+when it runs with only their modules on C<PERL5LIB>, and not those of the
+worker, as C<dzil authordeps --missing> finds it.
 
 Returns a list of Str, the modules.  Dies as L</run> does when C<dzil
 authordeps> fails.
 
     my @modules = App::Clod::Deps::authordeps($checkout);
-    my @missing = App::Clod::Deps::authordeps( $checkout, $lib );
+    my @missing = App::Clod::Deps::authordeps( $checkout, $agent_lib, $lib );
 
 =cut
 
-sub authordeps ( $checkout, $lib = undef ) {
-    my @with = defined $lib ? ( env => with_lib($lib) ) : ();
-    my @only = defined $lib ? ('--missing')             : ();
+sub authordeps ( $checkout, @libs ) {
+    my @with = @libs ? ( env => with_libs(@libs) ) : ();
+    my @only = @libs ? ('--missing')               : ();
     return map { my ( $module, $version ) = split m{ \h* = \h* }x; $version ? "$module~$version" : $module } grep { $_ ne q{} } split m{\n}, run( { dir => "$checkout", @with }, @DZIL, qw{authordeps --versions}, @only );
 }
 
@@ -123,13 +132,19 @@ sub install ( $lib, @modules ) {
 
 =func install_needed
 
-C<($lib, $checkout)>.  Installs into the local lib C<$lib> what the
-distribution in C<$checkout> needs.  First it installs what C<dzil> needs to
-build it, as L</authordeps> finds it missing with C<$lib>.  Then it installs
-each module that L</listdeps> names, with C<$lib>, and that neither C<$lib> nor
-the C<@INC> of this process has.  The first install comes first because
-C<dzil listdeps> loads every plugin of F<dist.ini>, so a plugin that is not
-installed stops it.
+C<($lib, $checkout, @seen)>.  Installs into the local lib C<$lib> what the
+distribution in C<$checkout> needs, for an account that has each local lib of
+C<@seen> and then C<$lib> on its C<PERL5LIB>, and no other.  First it installs
+what C<dzil> needs to build it, as L</authordeps> finds it missing with
+C<@seen> and C<$lib>.  Then it installs each module that L</listdeps> names
+with them, and that neither they nor the perl itself has.  The
+first install comes first because C<dzil listdeps> loads every plugin of
+F<dist.ini>, so a plugin that is not installed stops it.
+
+The C<PERL5LIB> of this process does not count, because the agent cannot read
+the local lib of the worker.  So C<$lib> gets a module that only the worker
+has.  C<dzil> runs with C<@seen> and C<$lib> too, so one of them, or the perl,
+must have Dist::Zilla.
 
 A checkout with no F<dist.ini> needs none.  It installs as L</install> does,
 with a lock on F<.lock> in C<$lib>, because every worker shares the lib.  The
@@ -140,17 +155,21 @@ Returns a list of Str, the modules that it installed, each with its version
 in the syntax of cpm when F<dist.ini> asks for one.  The list is empty when
 nothing was missing.
 
-    my @installed = App::Clod::Deps::install_needed( $lib, $checkout );
+    my @installed = App::Clod::Deps::install_needed( $lib, $checkout, $agent_lib );
 
 =cut
 
-sub install_needed ( $lib, $checkout ) {
+sub install_needed ( $lib, $checkout, @seen ) {
     return if !-e "$checkout/dist.ini";
     my $dir   = Mojo::File->new("$lib")->make_path;
     my $lock  = Mutex::Flock->new( path => $dir->child('.lock')->to_string );
-    my @build = authordeps( $checkout, $lib );
+    my @libs  = ( @seen, $lib );
+    my @build = authordeps( $checkout, @libs );
     $lock->synchronize( sub { install( $lib, @build ) } ) if @build;
-    my @run = grep { local ($_) = $_; !Module::Metadata->find_module_by_name($_) } missing( $lib, listdeps( $checkout, $lib ) );
+
+    # The @INC of a perl with only @libs on PERL5LIB, as perl builds it from Config.
+    my @inc = ( lib_dirs(@libs), grep { defined && $_ ne q{} } @Config::Config{qw{sitearchexp sitelibexp vendorarchexp vendorlibexp archlibexp privlibexp}} );
+    my @run = grep { local ($_) = $_; !Module::Metadata->find_module_by_name( $_, \@inc ) } listdeps( $checkout, @libs );
     $lock->synchronize( sub { install( $lib, @run ) } ) if @run;
     return ( @build, @run );
 }
@@ -235,7 +254,7 @@ Returns a list of Str, in the order of C<@modules>.
 =cut
 
 sub missing ( $lib, @modules ) {
-    my @dirs = ( "$lib/lib/perl5/$Config::Config{archname}", "$lib/lib/perl5" );
+    my @dirs = lib_dirs($lib);
     return grep { local ($_) = $_; !Module::Metadata->find_module_by_name( $_, \@dirs ) } @modules;
 }
 

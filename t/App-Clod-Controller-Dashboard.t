@@ -367,6 +367,16 @@ subtest work => sub {
     like( $item->{children}[0], { task => 'create_repo', repo => 'Test-Org/fresh', repo_url => qr{/Test-Org/fresh\z}, release_url => qr{/fresh/issues/1\z} }, 'and a repository that the hub made shows, with its release issue' );
     is( $item->{children}[2]{issue_urls},                 ['https://test.test/Test-Org/two/issues/3'], 'and the follow-up issues that it filed' );
     is( [ map { $_->{has_job} } @{ $work->{assigned} } ], [ 1, 0 ],                                    'an assigned issue with no job is shown as waiting' );
+
+    # The table shows the newest 100 items, and the job of #5 is older than
+    # all of them.
+    for my $number ( 1 .. 100 ) { job( reply => {}, args => [ { repo => 'Test-Org/two', number => $number, kind => 'reply', title => "R$number" } ] ) }
+    $minion->perform_jobs;
+    $t->get_ok('/api/work')->status_is(200);
+    $work = $t->tx->res->json;
+    is( scalar @{ $work->{items} }, 100, 'the table still shows the newest 100 items' );
+    ok( !( grep { $_->{task} eq 'triage' } @{ $work->{items} } ), 'and the triage of #5 is not among them' );
+    is( [ map { $_->{has_job} } @{ $work->{assigned} } ], [ 1, 0 ], 'but the assigned issue whose job is older than those still shows that it has one' );
 };
 
 subtest 'the link to grafana' => sub {

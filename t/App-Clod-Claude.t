@@ -82,6 +82,20 @@ subtest 'command, and the skills of the work tree' => sub {
     like( skill_hook( $from_lib, $skill ), qr/"behavior":"allow"/, 'with an agent lib, the hook runs from its bin, which the agent account can read' );
 };
 
+subtest program_args => sub {
+    my $lib = Mojo::File->new("$tmp/agent-lib");
+    App::Clod::Deps::install_programs("$lib");
+    my $quiet = Mojo::File->new("$tmp/no-job")->make_path;
+    for my $case ( [ 'from share', App::Clod::Claude->new( bin => 'test-claude' ) ], [ 'from the bin of the agent lib', App::Clod::Claude->new( bin => 'test-claude', lib => "$lib" ) ] ) {
+        my ( $how, $claude ) = @$case;
+        my @args = $claude->program_args('clod-wait-leftovers');
+        is( [ @args[ 0, 1 ] ], [ '-i', $^X ], "a program $how runs on the perl of the worker, with an empty environment" );
+        my ( $out, $err ) = ( q{}, q{} );
+        ok( IPC::Run::run( [ '/usr/bin/env', @args, 1, "$quiet" ], '<', \undef, '>', \$out, '2>', \$err ), "and runs $how with only core modules" ) or diag $err;
+    }
+    is( ( App::Clod::Claude->new( bin => 'test-claude', lib => "$lib" )->program_args('clod-wait-leftovers') )[2], "$lib/bin/clod-wait-leftovers", 'with an agent lib, the program is the copy in its bin' );
+};
+
 subtest run => sub {
     my $claude = App::Clod::Claude->new( bin => $fake, env => { FAKE_CLAUDE_RECORD => $record, FAKE_CLAUDE_STREAM => $here->child(qw{data stream-ok.jsonl})->to_string } );
     my @seen;
@@ -390,6 +404,13 @@ subtest 'the own lib of the agent' => sub {
 
     local $ENV{PATH} = join q{:}, $here->child(qw{bin sudo-dir}), $ENV{PATH};
     is( App::Clod::Claude->new( bin => "$bin", %libs, run_as => 'test-agent' )->cli('x'), $wanted, 'also through sudo' );
+};
+
+subtest 'the lib of what the spoke needs' => sub {
+    my $claude = App::Clod::Claude->new( lib => '/bogus/agent-lib', spoke_lib => '/bogus/harness-lib', own_lib => '/bogus/own-lib' );
+    my %env    = $claude->run_env;
+    is( $env{PERL5LIB},                           '/bogus/agent-lib/lib/perl5:/bogus/harness-lib/lib/perl5:/bogus/own-lib/lib/perl5', 'comes after the agent lib and before the own lib, so the agent can replace none of its modules' );
+    is( [ ( split m{:}, $env{PATH} )[ 0 .. 2 ] ], [qw{/bogus/agent-lib/bin /bogus/harness-lib/bin /bogus/own-lib/bin}],               'and the same on PATH' );
 };
 
 subtest is_behind => sub {
