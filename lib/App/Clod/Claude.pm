@@ -234,9 +234,26 @@ Returns Str, the settings as JSON.
 =cut
 
 sub skill_settings ( $self, $dir ) {
-    my $hook = defined $self->lib ? Mojo::File->new( $self->lib, 'bin', $SKILL_HOOK ) : App::Clod::share_dir()->child( 'agent-bin', $SKILL_HOOK );
-    my $run  = { type => 'command', command => '/usr/bin/env', args => [ '-i', $^X, "$hook", Mojo::File->new($dir)->to_abs->to_string ] };
+    my $run = { type => 'command', command => '/usr/bin/env', args => [ $self->program_args($SKILL_HOOK), Mojo::File->new($dir)->to_abs->to_string ] };
     return Mojo::JSON::encode_json( { hooks => { PermissionRequest => [ { matcher => 'Edit|Write', hooks => [$run] } ] } } );
+}
+
+=method program_args
+
+C<($name)>.  The arguments to F</usr/bin/env> that run the perl program
+C<$name> of F<share/agent-bin> as L</THE SKILLS OF A WORK TREE> describes:
+from the F<bin> of L</lib>, or from F<share> with no L</lib>, on C<$^X>, with
+an empty environment.
+
+Returns Str, each argument, in list context.
+
+    my @cmd = ( '/usr/bin/env', $claude->program_args('clod-wait-leftovers'), 60, $dir );
+
+=cut
+
+sub program_args ( $self, $name ) {
+    my $program = defined $self->lib ? Mojo::File->new( $self->lib, 'bin', $name ) : App::Clod::share_dir()->child( 'agent-bin', $name );
+    return ( '-i', $^X, "$program" );
 }
 
 =method child_env
