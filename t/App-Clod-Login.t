@@ -27,10 +27,12 @@ my %users  = (
     bob   => { login => 'bob',   avatar_url => $AVATAR },
     carol => { login => 'carol', avatar_url => $AVATAR },
     dave  => { login => 'dave',  avatar_url => 'https://elsewhere.test/dave.png' },
+    erin  => { login => 'erin',  avatar_url => $AVATAR },
 );
 my %code_of   = map { ( "code-$_"         => $_ ) } keys %users;
 my %holder_of = map { ( "Bearer token-$_" => $_ ) } keys %users;
 my %members   = ( 'Test-Org' => { carol => 1, dave => 1 } );
+my %types     = ( 'test-org' => 'Organization', 'other-org' => 'Organization', map { ( $_ => 'User' ) } keys %users );
 my @calls;
 
 # A fake of GitHub: the token endpoint of the web side, and the user and the
@@ -54,6 +56,13 @@ $r->get('/user')->to(
         my $login = $holder_of{ $c->req->headers->authorization // q{} };
         my $user  = $users{ $login                              // q{} } // return $c->render( json => { message => 'Bad credentials' }, status => 401 );
         $c->render( json => $user );
+    }
+);
+$r->get('/users/:login')->to(
+    cb => sub ($c) {
+        push @calls, [ 'account', $c->req->headers->authorization, $c->param('login') ];
+        my $type = $types{ lc $c->param('login') } // return $c->render( json => { message => 'Not Found' }, status => 404 );
+        $c->render( json => { login => $c->param('login'), type => $type } );
     }
 );
 $r->get('/orgs/:org/members/:login')->to(
@@ -117,15 +126,50 @@ my $t = app_with(%oauth);
 subtest 'the login page, and who may come in' => sub {
     $t->get_ok('/login')->status_is(200);
     $t->text_is( '#github-login' => 'Log in with GitHub', 'a button that logs in with GitHub' );
-    is( who_text($t), 'Only members of the organization Test-Org can log in here. These users can log in too: alice.', 'it names the organization of owners, and the users of authorized_users' );
+    is( who_text($t), 'Members of the organization Test-Org can log in here. These users can log in here: alice.', 'it names the organization of owners, and the users of authorized_users' );
     $t->element_exists( 'a#github-login[href="/login/github"]', 'which the button leads to' );
 
     my $two = app_with( %oauth, owners => [qw{Test-Org Other-Org}], authorized_users => [] );
     $two->get_ok('/login');
-    is( who_text($two), 'Only members of the organization Test-Org can log in here. Only members of the organization Other-Org can log in here.', 'every organization is named, and no list of users when authorized_users is empty' );
+    is( who_text($two), 'Members of the organization Test-Org can log in here. Members of the organization Other-Org can log in here.', 'every organization is named, and no list of users when authorized_users is empty' );
     my $nobody = app_with( %oauth, owners => [], authorized_users => [] );
     $nobody->get_ok('/login');
     is( who_text($nobody), 'Nobody can log in here, because the configuration names no organization and no user.', 'a configuration that lets nobody in says so' );
+};
+
+subtest 'an owner that is a user' => sub {
+    my $mixed = app_with( %oauth, owners => [qw{Test-Org erin Alice}] );
+    @calls = ();
+    $mixed->get_ok('/login')->status_is(200);
+    is( who_text($mixed),                                         'Members of the organization Test-Org can log in here. These users can log in here: alice, erin.', 'a user of owners is named with the users and not as an organization, and once with no regard to case' );
+    is( [ map { $_->[2] } grep { $_->[0] eq 'account' } @calls ], [qw{Test-Org erin Alice}],                                                                         'GitHub was asked the type of each owner' );
+    is( [ map { $_->[1] } grep { $_->[0] eq 'account' } @calls ], [ ('Bearer bot-token') x 3 ],                                                                      'with the token of the bot' );
+    @calls = ();
+    $mixed->get_ok('/login');
+    is( [ grep { $_->[0] eq 'account' } @calls ], [], 'and is not asked again by the same process' );
+
+    @calls = ();
+    log_in( $mixed, 'erin' );
+    $mixed->status_is( 302, 'that user logs in' )->header_is( Location => '/' );
+    ok( !( grep { $_->[0] eq 'member' } @calls ), 'with no question about a membership' );
+
+    my $upper = app_with( %oauth, owners => ['ERIN'], authorized_users => [] );
+    log_in( $upper, 'erin' );
+    $upper->status_is( 302, 'and the case of the login in owners does not matter, as it does not to GitHub' );
+
+    my $other = app_with( %oauth, owners => ['erin'], authorized_users => [] );
+    log_in( $other, 'bob' );
+    $other->status_is( 403, 'another user does not get in because of a user of owners' );
+};
+
+subtest 'an owner whose type GitHub does not say' => sub {
+    my $ghost = app_with( %oauth, owners => [qw{Test-Org Ghost}] );
+    @calls = ();
+    $ghost->get_ok('/login')->status_is( 200, 'the page still shows' );
+    is( who_text($ghost), 'Members of the organization Test-Org can log in here. The account Ghost can log in here, and so can its members if it is an organization. These users can log in here: alice.', 'and says what fits either kind' );
+    @calls = ();
+    $ghost->get_ok('/login');
+    is( [ map { $_->[2] } grep { $_->[0] eq 'account' } @calls ], ['Ghost'], 'the next page asks GitHub again about that owner only' );
 };
 
 subtest 'a visit without a session' => sub {

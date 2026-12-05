@@ -8,6 +8,7 @@ use warnings FATAL => 'all';
 use re '/aasx';
 use Mojo::Base 'Mojolicious::Controller', -signatures;
 
+use List::Util  ();
 use Mojo::URL   ();
 use Mojo::Util  ();
 use Time::HiRes ();
@@ -20,15 +21,30 @@ my $AVATAR_RE = qr{\A https://avatars[.]githubusercontent[.]com/}i;
 # Renders the login page, with the lists that decide who may come in.
 my sub login_page ( $self, $status, $notice = undef ) {
     my $config = $self->clod_config;
-    return $self->render( template => 'login', status => $status, notice => $notice, users => $config->{authorized_users}, orgs => $config->{owners} );
+    my @owners = @{ $config->{owners} };
+
+    # An owner whose type GitHub does not say is cached as undef, so the next page asks again.
+    my $known = $self->app->owner_types;
+    my %type;
+    for my $owner (@owners) {
+        $type{$owner} = $known->{ fc $owner } //= eval { App::Clod::Tasks::github($config)->account_type($owner) };
+        $self->log->warn( "GitHub did not say what kind of account $owner is: " . ( split m{\n}, $@ )[0] ) if !defined $type{$owner};
+    }
+    my @orgs   = grep { ( $type{$_} // q{} ) eq 'Organization' } @owners;
+    my @either = grep { !defined $type{$_} } @owners;
+    my %seen;
+    my @users = grep { !$seen{ fc $_ }++ } @{ $config->{authorized_users} }, grep { ( $type{$_} // q{} ) eq 'User' } @owners;
+    return $self->render( template => 'login', status => $status, notice => $notice, users => \@users, orgs => \@orgs, either => \@either );
 }
 
 =method page
 
 F<GET /login>.  The login page: a button that goes to GitHub, and who may come
-in.  A login in C<authorized_users> may, and so may a member of an organization
-of C<owners>.  The page names each organization, and the users when there are
-any.
+in.  A login in C<authorized_users> may, and so may a user of C<owners>, and a
+member of an organization of C<owners>.  The page names each organization, and
+the users when there are any.  It asks GitHub once for each process what kind
+of account each owner is.  An owner that GitHub does not name gets a sentence
+that fits either kind.
 
 Returns Bool, what L<Mojolicious::Controller/render> returns.
 
@@ -71,10 +87,11 @@ sub start ($self) {
 F<GET /login/github/callback>.  Checks the C<state> against the session, and
 forgets it, so it serves once.  A missing or wrong C<state> gets a 400 page.
 Then it trades the C<code> for the token of the person, and asks for the login
-and the C<avatar_url>.  A login in C<authorized_users> may come in, and else a
-member of an organization of C<owners>, which GitHub tells the bot.  Anyone
-else gets a 403 page that names their login.  GitHub that does not answer gets
-a 502 page.
+and the C<avatar_url>.  A login in C<authorized_users> may come in, and so may
+a login that is an account of C<owners>, with no regard to case, as GitHub
+compares logins.  Else a member of an organization of C<owners> may, which
+GitHub tells the bot.  Anyone else gets a 403 page that names their login.
+GitHub that does not answer gets a 502 page.
 
 The session then holds C<login>, C<avatar_url> and C<logged_in_at>.  It never
 holds the token of the person, which is dropped after these two calls.  Each
@@ -104,6 +121,10 @@ sub callback ($self) {
         $login = $user->{login} // q{};
         die "GitHub gave no usable login\n" if $login !~ $LOGIN_RE;
         $member = App::Clod::Tasks::authorized( $config, $login );
+
+        # Users and organizations share one namespace, so only the user that
+        # an owner names can have its login.
+        $member ||= List::Util::any { fc $_ eq fc $login } @{ $config->{owners} };
         for my $org ( @{ $config->{owners} } ) {
             last if $member;
             $member = $gh->org_member( $org, $login );

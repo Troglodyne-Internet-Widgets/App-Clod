@@ -18,12 +18,15 @@
     <p><a class="btn btn-dark" id="github-login" href="<%= url_for('/login/github') %>">Log in with GitHub</a></p>
     <div id="who" class="text-body-secondary">
 % for my $org (@$orgs) {
-      <p class="mb-2">Only members of the organization <code><%= $org %></code> can log in here.</p>
+      <p class="mb-2">Members of the organization <code><%= $org %></code> can log in here.</p>
+% }
+% for my $owner (@$either) {
+      <p class="mb-2">The account <code><%= $owner %></code> can log in here, and so can its members if it is an organization.</p>
 % }
 % if (@$users) {
-      <p class="mb-2">These users can log in too: <%= join ', ', @$users %>.</p>
+      <p class="mb-2">These users can log in here: <%= join ', ', @$users %>.</p>
 % }
-% if (!@$orgs && !@$users) {
+% if (!@$orgs && !@$either && !@$users) {
       <p class="mb-2">Nobody can log in here, because the configuration names no organization and no user.</p>
 % }
     </div>

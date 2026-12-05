@@ -68,6 +68,10 @@ $api->get(
     }
 );
 $api->get( '/repos/Test-Org/one' => sub ($c) { return $c->render( json => { message => 'Bad credentials' }, status => 401 ) } );
+$api->get( '/users/Test-Org'     => sub ($c) { return $c->render( json => { login   => 'Test-Org', type => 'Organization' } ) } );
+$api->get( '/users/a-person'     => sub ($c) { return $c->render( json => { login   => 'a-person', type => 'User' } ) } );
+$api->get( '/users/no-type'      => sub ($c) { return $c->render( json => { login   => 'no-type' } ) } );
+$api->get( '/users/gone'         => sub ($c) { return $c->render( json => { message => 'Not Found' }, status => 404 ) } );
 
 # Answers each request with the next status of its queue, and then with 200.
 my %flaky;
@@ -98,6 +102,13 @@ subtest file => sub {
     is( $seen{accept},                              'application/vnd.github.raw+json', 'because it asks for raw' );
     is( $seen{ref},                                 'main',                            'at the ref it was given' );
     is( $gh->file( 'Test-Org/one', 'missing.txt' ), undef,                             'a missing file is undef, not an error' );
+};
+
+subtest account_type => sub {
+    is( $gh->account_type('Test-Org'), 'Organization', 'an organization is an Organization' );
+    is( $gh->account_type('a-person'), 'User',         'and a user is a User, as GitHub spells them' );
+    like( dies { $gh->account_type('no-type') }, qr/no\ type\ for\ the\ account\ no-type/, 'an answer with no type dies, and names the account' );
+    ok( dies { $gh->account_type('gone') }, 'and so does an account that GitHub does not know' );
 };
 
 subtest tree => sub {

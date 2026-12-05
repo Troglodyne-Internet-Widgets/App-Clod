@@ -772,6 +772,20 @@ Returns Bool, true for a member.
 
 sub org_member ( $self, $org, $login ) { return $self->request( GET => "/orgs/$org/members/$login", ok => [404] )->code == 204 }
 
+=method account_type
+
+C<($login)>.  What kind of GitHub account C<$login> is, from
+C<GET /users/$login>.
+
+Returns Str, C<Organization> or C<User>, as GitHub spells it.  Dies if GitHub
+does not answer, or knows no such account.
+
+    my $type = $gh->account_type('Our-Org');    # 'Organization'
+
+=cut
+
+sub account_type ( $self, $login ) { return $self->get("/users/$login")->{type} // die "GitHub gave no type for the account $login\n" }
+
 1;
 
 =head1 SYNOPSIS
