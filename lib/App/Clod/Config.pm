@@ -254,10 +254,10 @@ where C<$domain> is the domain of the hub.  The login asks for no scope, because
 the check of an organization uses the token of the bot, C<GH_TOKEN>, and not
 that of the person.  So C<read:org> is not needed.
 
-A login in C<authorized_users> may come in, and so may a member of an
-organization of C<owners>.  GitHub answers that with
-C<GET /orgs/$org/members/$login>.  Anyone else gets a 403 page that names their
-login.  F</login> names the lists that apply.
+A login in C<authorized_users> may come in, and so may a user of C<owners>,
+and a member of an organization of C<owners>.  GitHub answers the membership
+with C<GET /orgs/$org/members/$login>.  Anyone else gets a 403 page that
+names their login.  F</login> names the lists that apply.
 
 =item secrets
 

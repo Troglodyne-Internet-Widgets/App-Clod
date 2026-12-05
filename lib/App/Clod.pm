@@ -19,6 +19,19 @@ use App::Clod::Tasks();
 
 my $DAY = 86_400;
 
+=attr owner_types
+
+A HashRef of the type of each account of C<owners> that GitHub named, by its
+login folded to lower case: C<Organization> or C<User>.  The login page fills
+it, and it lasts as long as the process.  GitHub can turn a user into an
+organization, and a restart then learns the new type.
+
+    my $type = $app->owner_types->{ fc 'Our-Org' };
+
+=cut
+
+has owner_types => sub { {} };
+
 =func share_dir
 
 Returns the F<share> directory as a L<Mojo::File>: the one beside F<lib> in a
@@ -402,9 +415,10 @@ is the fallback when C<github_oauth> is unset.
 
 With C<github_oauth>, a visit with no session goes to F</login>.  That page has
 a button, Log in with GitHub, and says who may come in.  A login in
-C<authorized_users> may, and so may a member of an organization of C<owners>.
-The page names both lists.  The button goes to GitHub with a random C<state>.
-The callback, F</login/github/callback>, checks the C<state> once.  It trades
+C<authorized_users> may, and so may a user of C<owners>, and a member of an
+organization of C<owners>.  The page names the organizations and the users.
+The button goes to GitHub with a random C<state>.  The callback,
+F</login/github/callback>, checks the C<state> once.  It trades
 the code for a token, and reads the login and the avatar of the person.  It
 keeps the login, the avatar and the time in the signed cookie of the session,
 and never keeps the token.  The membership check uses the token of the bot, so
