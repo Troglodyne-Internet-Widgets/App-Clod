@@ -289,12 +289,18 @@ user in C<authorized_users> caused it.  An assignment to an issue becomes a
 fix, a review request becomes a review, activity on the bot's own pull request
 becomes work on the review comments, and a mention becomes a reply.  An
 assignment to a pull request becomes work on the review comments if the pull
-request is the bot's own, and a review if it is not.  On the bot's own pull
-request, a mention is work on the review comments too.
+request is the bot's own, and a review if it is not.  A mention on a pull
+request whose branch is in the repository itself, whoever opened it, is work
+on the review comments too, and the bot pushes to that branch.  Only a mention
+on a pull request from a fork becomes a reply, because the bot cannot push
+there.
 
 Work on the review comments needs a review comment or a comment of an
-authorized user since the last comment of the bot.  If there is none, the bot
-makes no job and changes nothing.
+authorized user since the last comment of the bot.  On a pull request that a
+person opened, only a comment that mentions the bot counts, and only a thread
+that the bot is in or that mentions it.  If there is none, the bot makes no
+job and changes nothing.  The bot leaves the description of such a pull
+request as its author wrote it.
 
 That work starts with a sort: one C<claude -p> run that can only read a
 checkout of the branch.  It answers each review thread that asks a question in

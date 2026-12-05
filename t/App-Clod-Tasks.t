@@ -315,6 +315,15 @@ sub scratch_left () {
     return [ map { "$_" } Mojo::File->new($App::Clod::Tasks::SCRATCH_BASE)->list( { dir => 1, hidden => 1 } )->each ];
 }
 
+subtest mention_of => sub {
+    my $mention = App::Clod::Tasks::mention_of( { bot => $BOT } );
+    like( "\@$BOT please",       $mention, 'a mention of the bot matches' );
+    like( "Thanks, \@\U$BOT\E.", $mention, 'in any case, as GitHub matches logins' );
+    unlike( "\@$BOT-two please",    $mention, 'a longer login that begins with the login of the bot does not' );
+    unlike( "mail $BOT\@test.test", $mention, 'and neither does an e-mail address' );
+    unlike( "x\@$BOT",              $mention, 'nor the login after a word' );
+};
+
 subtest scratch_of => sub {
     my $root = $tmp->child('scratch-of')->make_path;
     my $link = $root->child($App::Clod::Tasks::SCRATCH);
@@ -436,6 +445,12 @@ subtest inbox_poll => sub {
     $state{pull} = { user => { login => 'someone' }, head => { repo => { full_name => 'Test-Org/one' } }, base => { ref => 'main' } };
     my $theirs = $assign_pull->( 23, 15 );
     like( $minion->job( $theirs->{queued}[0] )->info, { task => 'triage', args => [ { kind => 'review', number => 15 } ] }, 'an assignment to the pull request of someone else becomes a review' );
+
+    # A mention on the pull request of someone else, from a branch of the spoke.
+    $state{threads}        = [ { id => 29, reason => 'mention', updated_at => 't29', repository => { full_name => 'Test-Org/one' }, subject => { type => 'PullRequest', url => "$api/repos/Test-Org/one/pulls/19", title => 'A change', latest_comment_url => "$api/comment" } } ];
+    $state{issue_comments} = [ { id => 1,  user   => { login => 'trusted' }, body => "\@$BOT look at this.", created_at => '1' }, { id => 2, user => { login => $BOT }, body => 'Looked.', created_at => '2' }, { id => 3, user => { login => 'trusted' }, body => 'Please rename the sub.', created_at => '3' } ];
+    my $aside = run_job('inbox_poll')->{result};
+    like( $aside->{ignored}, [qr/nothing\ on\ Test-Org\/one\#19\ waits\ for\ an\ answer/], 'on the pull request of someone else, a comment since the bot that does not mention it is for the author, and is no work' );
     delete @state{qw{pull issue_comments}};
 
     # A review with a line comment.  Its notification names no latest comment,
@@ -473,6 +488,7 @@ subtest inbox_poll => sub {
     is( [ map { $_->[0] } @calls ], ['read'], 'it is marked read, without a reaction' );
     $minion->reset( { all => 1 } );
 
+    $state{pull}           = $own_pull;
     $state{issue_comments} = [ { id => 1, user => { login => q{trusted} }, body => q{Please change it.}, created_at => q{1} } ];
     my %comment = ( id => 7, reason => 'author', repository => { full_name => 'Test-Org/one' }, subject => { type => 'PullRequest', url => "$api/repos/Test-Org/one/pulls/11", latest_comment_url => "$api/comment" } );
     my $waiting = $minion->enqueue( spoke_address => [ {} ], { notes => { origin => 'Test-Org/one#11' } } );
@@ -1129,8 +1145,28 @@ subtest spoke_address => sub {
     is( [ map { $_->[2]{body} } @{ calls_of('comment') } ], ['Said so.'], 'and the comment is posted all the same' );
     delete @state{qw{issue_comments reviews refuse_update_pull}};
 
-    $state{pull} = { %{ $state{pull} }, user => { login => 'someone' } };
-    is( run_job( spoke_address => { item => $pr, repo => 'Test-Org/one' } )->{state}, 'failed', 'a pull request that is not the bot\'s own is refused' );
+    # The pull request of a person, from a branch of the spoke.
+    $state{pull}           = { %{ $state{pull} }, user => { login => 'someone' }, body => 'Written by a person.' };
+    $state{issue_comments} = [ { id => 50, user => { login => 'trusted' }, body => 'Rename it, author.', created_at => '1' } ];
+    my $theirs = run_job( spoke_address => { item => $pr, repo => 'Test-Org/one' } );
+    is( $theirs->{result}{nothing}, 1, 'on the pull request of someone else, a thread and a comment that do not ask the bot wait for nobody' ) or diag Mojo::Util::dumper $theirs->{result};
+
+    @calls = ();
+    push @{ $state{issue_comments} }, { id => 51, user => { login => 'trusted' }, body => "\@$BOT rename it, please.", created_at => '2' };
+    answer( { summary => 'Renamed.', replies => [], comment => 'Renamed.', description => 'A summary by the bot.' } );
+    $fake{FAKE_CLAUDE_RECORD} = "$tmp/theirs-record";
+    my $mentioned = run_job( spoke_address => { item => $pr, repo => 'Test-Org/one' } );
+    is( $mentioned->{state},                                'finished',   'a comment that mentions the bot is work on it' ) or diag Mojo::Util::dumper $mentioned->{result};
+    is( [ map { $_->[2]{body} } @{ calls_of('comment') } ], ['Renamed.'], 'and the bot answers it' );
+    is( calls_of('update_pull'),                            [],           'but leaves the description of the person as it is' );
+    my $prompt = record_of("$tmp/theirs-record")->{prompt};
+    like( $prompt, qr/that\ \@someone\ opened/, 'its prompt says who opened the pull request' );
+    unlike( $prompt, qr/answer\ with\ `description`/, 'and does not ask for a description' );
+    delete $fake{FAKE_CLAUDE_RECORD};
+
+    $state{pull} = { %{ $state{pull} }, head => { %{ $state{pull}{head} }, repo => { full_name => 'Someone/one' } } };
+    is( run_job( spoke_address => { item => $pr, repo => 'Test-Org/one' } )->{state}, 'failed', 'a pull request from a fork is refused' );
+    delete $state{issue_comments};
     $minion->reset( { all => 1 } );
 };
 
@@ -1186,8 +1222,8 @@ subtest sort_review => sub {
     $state{review_comments} = [];
     is( run_job( sort_review => $pr )->{result}{nothing}, 1, 'with nothing pending, it runs nothing' );
 
-    $state{pull} = { %{ $state{pull} }, user => { login => 'someone' } };
-    is( run_job( sort_review => $pr )->{state}, 'failed', 'a pull request that is not the bot\'s own is refused' );
+    $state{pull} = { %{ $state{pull} }, user => { login => 'someone' }, head => { %{ $state{pull}{head} }, repo => { full_name => 'Someone/one' } } };
+    is( run_job( sort_review => $pr )->{state}, 'failed', 'a pull request from a fork is refused' );
 
     # A mention on the bot's own pull request is sorted too, and not a reply.
     $state{pull}           = { user => { login => $BOT }, head => { ref => 'clod/2-sort', repo => { full_name => 'Test-Org/one' } } };
@@ -1198,10 +1234,16 @@ subtest sort_review => sub {
     my $queued = $minion->job( $poll->{queued}[0] // -1 );
     is( $queued ? $queued->info->{task} : undef, 'sort_review', 'a mention on the bot\'s own pull request is sorted' ) or diag Mojo::Util::dumper $poll;
 
+    $minion->reset( { all => 1 } );
     $state{pull}    = { user => { login => 'someone' }, head => { repo => { full_name => 'Test-Org/one' } } };
     $state{threads} = [ +{ %{ $state{threads}[0] }, id => 51, updated_at => 't51' } ];
     my $theirs = $minion->job( run_job('inbox_poll')->{result}{queued}[0] // -1 );
-    is( $theirs ? $theirs->info->{task} : undef, 'reply', 'and on the pull request of someone else, it is a reply' );
+    is( $theirs ? $theirs->info->{task} : undef, 'sort_review', 'and so is one on the pull request of someone else, from a branch of the spoke, because the bot can push there' );
+
+    $state{pull}    = { user => { login => 'someone' }, head => { repo => { full_name => 'Someone/one' } } };
+    $state{threads} = [ +{ %{ $state{threads}[0] }, id => 52, updated_at => 't52' } ];
+    my $fork = $minion->job( run_job('inbox_poll')->{result}{queued}[0] // -1 );
+    is( $fork ? $fork->info->{task} : undef, 'reply', 'but on a pull request from a fork, which the bot cannot push to, it is a reply' );
     $minion->reset( { all => 1 } );
 };
 
