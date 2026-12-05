@@ -792,6 +792,24 @@ sub commits_since ( $self, $dir, $base ) {
     return 0 + $self->git( q{-C}, $self->mirror->to_string, 'rev-list', '--count', "$base..$head" );
 }
 
+=method unpublished
+
+C<($dir)>.  The number of commits at L</head> of the worktree that no branch
+of the spoke on GitHub has, as the bare clone last fetched them.  These are
+the commits that a run made.  A commit that the run took from another branch,
+by a checkout or a reset, does not count.
+
+Returns Int, the number of commits.
+
+    my $made = $spoke->unpublished($dir);
+
+=cut
+
+sub unpublished ( $self, $dir ) {
+    my $head = $self->head($dir);
+    return 0 + $self->git( q{-C}, $self->mirror->to_string, qw{rev-list --count}, $head, qw{--not --remotes=origin} );
+}
+
 =method commits_dropped
 
 C<($dir, $ref)>.  The number of commits of C<$ref> that L</head> of the

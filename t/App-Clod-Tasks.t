@@ -570,6 +570,15 @@ subtest spoke_fix => sub {
     is( calls_of('assign'), [ [ 'assign', '/repos/Test-Org/one/issues/101/assignees', { assignees => ['trusted'] } ] ], 'and is assigned to the requester, so that it reaches them' );
     ok( !-e $tmp->child( "workspace", "work", $info->{id} ), "the worktree and its directory are gone afterwards" );
 
+    # The branch of a pull request that a person opened, one commit beyond main.
+    my $bare = $remote->child('Test-Org/one.git')->to_string;
+    git( q{--git-dir}, $bare, qw{update-ref refs/heads/theirs}, git( q{--git-dir}, $bare, qw{-c user.name=t -c user.email=t@test.test commit-tree main^{tree} -p main -m}, 'their work' ) );
+    answer( { title => 't', summary => 'Staged a fix.' }, detach => 'origin/theirs' );
+    my $borrowed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'do it' } );
+    is( $borrowed->{result}{no_change}, 1, 'a run that checks out the branch of someone else, and commits nothing of its own, made no change' ) or diag Mojo::Util::dumper $borrowed->{result};
+    is( scalar @{ calls_of('pull') },   1, 'and opens no pull request with only their commit in it' );
+    git( q{--git-dir}, $bare, qw{update-ref -d refs/heads/theirs} );
+
     my $mock = Test::MockModule->new('App::Clod::Spoke');
     $mock->redefine( remove_worktree => sub { die "git will not let go\n" } );
     answer( { title => 't', summary => 'Nothing to do here.' } );

@@ -84,6 +84,7 @@ if ( my $onto = $ENV{FAKE_CLAUDE_REBASE} ) {
 
 # A spoke run commits, as the real one does in a worktree.  FAKE_CLAUDE_FILE
 # names a file that it writes FAKE_CLAUDE_TEXT to, and adds, before it commits.
+# The pid in the message keeps two runs in one second from making one commit.
 if ( $ENV{FAKE_CLAUDE_COMMIT} ) {
     my ( $out, $err );
     if ( my $file = $ENV{FAKE_CLAUDE_FILE} ) {
@@ -92,7 +93,7 @@ if ( $ENV{FAKE_CLAUDE_COMMIT} ) {
         close $fh                                                        or die "$file: $!";
         IPC::Run::run( [ qw{git add}, $file ], '>', \$out, '2>', \$err ) or die "git add: $err";
     }
-    IPC::Run::run( [ qw{git commit --quiet --allow-empty -m}, 'fake change' ], '>', \$out, '2>', \$err ) or die "git commit: $err";
+    IPC::Run::run( [ qw{git commit --quiet --allow-empty -m}, "fake change $$" ], '>', \$out, '2>', \$err ) or die "git commit: $err";
 }
 
 # FAKE_CLAUDE_LEAVE is a shell command that the run starts in the background,
