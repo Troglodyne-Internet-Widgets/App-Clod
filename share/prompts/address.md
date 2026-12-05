@@ -1,5 +1,5 @@
 You are working in your own git clone of {{repo}}, on branch {{branch}},
-which is the head of pull request {{origin}} that this bot opened. The pull
+which is the head of pull request {{origin}} that {{opener}} opened. The pull
 request is opened against {{base}}. Follow the CLAUDE.md of this repository and
 the skills it names.
 
@@ -42,18 +42,13 @@ Answer with `summary`, and `replies`: one entry per thread `id`, with the
 answer with `comment`: one reply to all of them, to post as a comment on the
 pull request.
 
-The description of the pull request is the first entry of the conversation
-below. If your change makes it wrong, also answer with `description`: a new
-description in Markdown that says what the pull request changes and why. The
-hub puts it in place of the part of the description above the line that
-begins with `For`, and keeps that line and the rest. Leave `description` out
-when the description is still right.
+{{describe}}
 
 You cannot act on GitHub: `gh` and the API are refused. The hub posts your
 replies, your comment and your description.
 
-Also answer with `blocked`. Leave `blocked` empty when you finished your work,
-even if some calls were refused along the way. If a refused call kept you from
+Also answer with `blocked`. If you finished your work, leave `blocked` empty,
+also when some calls were refused along the way. If a refused call kept you from
 finishing, say which call and what it kept you from doing. If something else
 kept you from finishing, such as a fetch that failed, say what it was and what
 it kept you from doing.

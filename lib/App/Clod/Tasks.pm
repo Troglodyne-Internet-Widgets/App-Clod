@@ -703,6 +703,11 @@ sub inbox_poll ( $job, $config ) {
 C<($job, $config, $gh, $thread)>.  Turns one notification into a job.  Returns
 the job id, or the reason it made none.
 
+An assignment to a pull request becomes C<address_review> on the bot's own
+pull request, by L</own_pull>, and a C<review> on any other.  A mention on a
+pull request becomes C<address_review> when the bot can push to it, by
+L</pushable_pull>, and a C<reply> when its head is in a fork.
+
 Returns Str: the id of the job that it queued, which is all digits, or the
 reason that it queued none.
 
@@ -742,9 +747,12 @@ sub inbox_thread ( $job, $config, $gh, $thread ) {
         $gh->mark_read( $thread->{id} );
         return 'requested by ' . ( $requester // 'nobody known' ) . ', who is not authorized';
     }
-    if ( $is_pr && ( $kind eq 'fix' || $kind eq 'reply' ) ) {
-        my $own = own_pull( $config, $gh->pull( $repo, $number ), $repo );
-        $kind = $own ? 'address_review' : $kind eq 'fix' ? 'review' : 'reply';
+    my $pull = $is_pr ? $gh->pull( $repo, $number ) : undef;
+    if ( $is_pr && $kind eq 'fix' ) {
+        $kind = own_pull( $config, $pull, $repo ) ? 'address_review' : 'review';
+    }
+    elsif ( $is_pr && $kind eq 'reply' ) {
+        $kind = pushable_pull( $pull, $repo ) ? 'address_review' : 'reply';
     }
 
     my %item = (
@@ -762,7 +770,7 @@ sub inbox_thread ( $job, $config, $gh, $thread ) {
         $gh->mark_read( $thread->{id} );
         return "job $queued will answer $origin";
     }
-    if ( $kind eq 'address_review' && !List::Util::any { @$_ } pending( $config, $gh, \%item ) ) {
+    if ( $kind eq 'address_review' && !List::Util::any { @$_ } pending( $config, $gh, \%item, $pull ) ) {
         $gh->mark_read( $thread->{id} );
         return "nothing on $origin waits for an answer";
     }
@@ -1461,7 +1469,7 @@ worktree of C<pull> names the pull request, because the job reviews it, and
 its head can be in another repository.  Dies when C<%how> names neither.
 
 A detached worktree holds no branch for git, but its job still works on one.
-L</sort_review> reads the branch of the bot's own pull request and replies to
+L</sort_review> reads the branch of a pull request and replies to
 its reviews, and a L</spoke_address> on that branch replies to the same ones.
 
 Returns Str, the name of the lock.
@@ -2350,10 +2358,20 @@ sub pending_comments ( $config, $conversation ) {
     return \@after;
 }
 
+=func pushable_pull
+
+C<($pull, $repo)>.  True if the head of the pull request C<$pull> is a branch
+of C<$repo>, whoever opened it, so that the bot can push to it.  A head in a
+fork is not.
+
+Returns Bool.
+
+    my $pushable = App::Clod::Tasks::pushable_pull( $gh->pull( 'Owner/Name', 12 ), 'Owner/Name' );
+
 =func own_pull
 
 C<($config, $pull, $repo)>.  True if the pull request C<$pull> is the bot's
-own, from a branch of C<$repo>, so that the bot can push to it.
+own, and L</pushable_pull>.
 
 Returns Bool.
 
@@ -2361,25 +2379,73 @@ Returns Bool.
 
 =cut
 
+sub pushable_pull ( $pull, $repo ) {
+    return ( $pull->{head}{repo}{full_name} // q{} ) eq $repo;
+}
+
 sub own_pull ( $config, $pull, $repo ) {
-    return ( $pull->{user}{login} // q{} ) eq $config->{bot} && ( $pull->{head}{repo}{full_name} // q{} ) eq $repo;
+    return ( $pull->{user}{login} // q{} ) eq $config->{bot} && pushable_pull( $pull, $repo );
+}
+
+=func opener
+
+C<($config, $pull, $repo)>.  Who opened the pull request C<$pull>, as a
+prompt names them: C<this bot> for the bot's own, by L</own_pull>, and the
+login of the author otherwise.
+
+Returns Str.
+
+    my $who = App::Clod::Tasks::opener( $config, $pull, 'Owner/Name' );
+
+=cut
+
+sub opener ( $config, $pull, $repo ) {
+    return own_pull( $config, $pull, $repo ) ? 'this bot' : '@' . ( $pull->{user}{login} // 'someone' );
+}
+
+=func mention_of
+
+C<($config)>.  The pattern of a mention of the bot, C<@> and its login, in any
+case, as GitHub matches logins.  A longer login that begins with the login of
+the bot does not match, and neither does an e-mail address.
+
+Returns Regexp.
+
+    my $asked = $comment->{body} =~ App::Clod::Tasks::mention_of($config);
+
+=cut
+
+sub mention_of ($config) {
+    return qr{(?<![\w-])\@\Q$config->{bot}\E(?![\w-])}i;
 }
 
 =func pending
 
-C<($config, $gh, $item)>.  What waits for an answer on the pull request
+C<($config, $gh, $item, $pull)>.  What waits for an answer on the pull request
 C<$item>: the L</pending_threads> and the L</pending_comments>, as two array
-references.
+references.  C<$pull> is that pull request as GitHub gives it.
+
+On a pull request that is not the bot's own, by L</own_pull>, people also talk
+to its author, so only what asks the bot waits for it: a thread with a message
+of the bot or one that matches L</mention_of>, and a comment that matches it.
 
 Returns ArrayRef[HashRef] and ArrayRef[HashRef]: the threads, then the
 comments.
 
-    my ( $threads, $comments ) = App::Clod::Tasks::pending( $config, $gh, $item );
+    my ( $threads, $comments ) = App::Clod::Tasks::pending( $config, $gh, $item, $pull );
 
 =cut
 
-sub pending ( $config, $gh, $item ) {
-    return ( pending_threads( $config, $gh->review_comments( $item->@{qw(repo number)} ) ), pending_comments( $config, conversation( $gh, $item ) ) );
+sub pending ( $config, $gh, $item, $pull ) {
+    my $threads  = pending_threads( $config, $gh->review_comments( $item->@{qw(repo number)} ) );
+    my $comments = pending_comments( $config, conversation( $gh, $item ) );
+    return ( $threads, $comments ) if own_pull( $config, $pull, $item->{repo} );
+    my $mention = mention_of($config);
+    my @threads;
+    for my $thread (@$threads) {
+        push @threads, $thread if List::Util::any { $_->{by} eq $config->{bot} || ( $_->{body} // q{} ) =~ $mention } @{ $thread->{messages} };
+    }
+    return ( \@threads, [ grep { ( $_->{body} // q{} ) =~ $mention } @$comments ] );
 }
 
 # True if a verdict of sort_review answers, with something to post.
@@ -2389,8 +2455,8 @@ my sub answers ($said) {
 
 =func sort_review
 
-C<($job, $config, $item)>.  Sorts what waits for an answer on the bot's own
-pull request, the L</pending> threads and comments, into questions and
+C<($job, $config, $item)>.  Sorts what waits for an answer on a pull request
+that the bot can push to, by L</pushable_pull>, the L</pending> threads and comments, into questions and
 requests for a change.  One claude run reads a detached clone of the branch
 with C<read_tools>, so it cannot change it.  It gives each thread, and the
 comments as one, a verdict:
@@ -2445,9 +2511,9 @@ sub sort_review ( $job, $config, $item ) {
     my $repo = $item->{repo};
     my $gh   = github($config);
     my $pull = $gh->pull( $repo, $item->{number} );
-    return $job->fail( { error => 'the pull request is not the bot\'s own, from this repository' } ) if !own_pull( $config, $pull, $repo );
+    return $job->fail( { error => 'the pull request is from a fork, which the bot cannot push to' } ) if !pushable_pull( $pull, $repo );
 
-    my ( $threads, $comments ) = pending( $config, $gh, $item );
+    my ( $threads, $comments ) = pending( $config, $gh, $item, $pull );
     return $job->finish( { nothing => 1 } ) if !@$threads && !@$comments;
 
     my $branch = $pull->{head}{ref};
@@ -2462,6 +2528,7 @@ sub sort_review ( $job, $config, $item ) {
                     sort    => repo => $repo,
                     branch  => $branch,
                     origin  => origin_url( $config, $item ),
+                    opener  => opener( $config, $pull, $repo ),
                     tools   => $tools->{note},
                     history => context( $config, $gh, $item ),
                     context => Mojo::JSON::encode_json( { threads => $threads, comments => $comments } ),
@@ -2505,9 +2572,9 @@ sub sort_review ( $job, $config, $item ) {
 
 =func spoke_address
 
-Answers what authorized users said on the bot's own pull request since the bot
-last answered: the review threads whose last message is theirs, and the plain
-comments and review bodies after the last comment of the bot.  It pushes the
+Answers what authorized users said on a pull request that the bot can push to,
+by L</pushable_pull>, since the bot last answered: the L</pending> review
+threads and the plain comments and review bodies.  It pushes the
 fixes, replies in each thread, and answers the plain comments in one comment.
 When the run answers with a C<description>, the job puts it in the description
 of the pull request, as L</describe> does, unless the host lacks a package.
@@ -2567,10 +2634,10 @@ sub spoke_address ( $job, $config, $args ) {
     my $repo = $args->{repo};
     my $gh   = github($config);
     my $pull = $gh->pull( $repo, $item->{number} );
-    return $job->fail( { repo => $repo, error => 'the pull request is not the bot\'s own, from this repository' } )
-      if !own_pull( $config, $pull, $repo );
+    return $job->fail( { repo => $repo, error => 'the pull request is from a fork, which the bot cannot push to' } )
+      if !pushable_pull( $pull, $repo );
 
-    my ( $pending, $comments ) = pending( $config, $gh, $item );
+    my ( $pending, $comments ) = pending( $config, $gh, $item, $pull );
     return $job->finish( { repo => $repo, nothing => 1 } ) if !@$pending && !@$comments && !$args->{resume};
 
     my $branch = $pull->{head}{ref};
@@ -2618,7 +2685,9 @@ that pull request as GitHub gave it before the run.  The rest is what
 the hub wrote: it begins at the last paragraph that begins with C<For> and a
 URL of C<github_web>, the line that L</spoke_fix> puts after the summary, and
 it stays.  With no such paragraph, C<$description> is the whole description.
-An empty or missing C<$description> leaves the description as it is.
+An empty or missing C<$description> leaves the description as it is.  So
+does a pull request that is not the bot's own, by L</own_pull>, because its
+author wrote all of the description.
 
 The run cannot change the description itself, because it cannot act as the
 bot on GitHub.  A failure goes to the log of the job and does not fail it, as
@@ -2631,7 +2700,8 @@ Returns nothing.
 =cut
 
 sub describe ( $job, $config, $gh, $item, $pull, $description ) {
-    return if ( $description // q{} ) eq q{};
+    return                                                                                                if ( $description // q{} ) eq q{};
+    return log_note( $job, 'left the description alone, because the pull request is not the bot\'s own' ) if !own_pull( $config, $pull, $item->{repo} );
     my $body = $pull->{body} // q{};
     my $at   = rindex $body, "\n\nFor $config->{github_web}/";
     my $new  = $description . ( $at >= 0 ? substr $body, $at : q{} );
@@ -2705,6 +2775,8 @@ sub address_run ( $job, $config, $gh, $args, $spoke, $tree, $tools, %address ) {
             branch       => $branch,
             base         => $pull->{base}{ref},
             origin       => origin_url( $config, $item ),
+            opener       => opener( $config, $pull, $repo ),
+            describe     => own_pull( $config, $pull, $repo ) ? prompt('describe') : q{},
             instructions => $args->{instructions},
             packages     => packages_prompt( $config, @programs ),
             tools        => $tools->{note},
@@ -2901,10 +2973,11 @@ sub unfinished_note ( $work, $job_id ) {
 
 =func reply
 
-Answers a mention on an issue, or on a pull request that is not the bot's own.
-If the person asked for a change, it also enqueues triage for a fix.  The bot
-cannot push to the branch of that pull request, so the fix is a pull request of
-its own.  A mention on the bot's own pull request goes to L</sort_review>.
+Answers a mention on an issue, or on a pull request from a fork.  If the
+person asked for a change, it also enqueues triage for a fix.  The bot cannot
+push to the branch of a fork, so the fix is a pull request of its own.  A
+mention on a pull request that the bot can push to, by L</pushable_pull>, goes
+to L</sort_review>.
 
 Returns Bool, what C<finish> or C<fail> of L<Minion::Job> returns: true when Minion stored the new state of the job.  Returns nothing when the job retries instead, because claude was out of quota or another job held the lock.
 
@@ -2942,7 +3015,7 @@ sub reply ( $job, $config, $item ) {
 Comments on the origin with every pull request of the change, and links the
 pull requests to each other.  It runs even if a spoke failed.  If a spoke asked
 a question and none opened a pull request, the question is the last word, and
-it posts nothing.  An answer on the bot's own pull request that touched no
+it posts nothing.  An answer on a pull request, C<address_review>, that touched no
 other spoke posts nothing either, because that pull request is the origin and
 the answer is already on it.
 

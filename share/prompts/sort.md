@@ -1,5 +1,5 @@
 You are reading a checkout of {{repo}} at the head of branch {{branch}}, which is
-pull request {{origin}} that this bot opened. Follow the CLAUDE.md of this
+pull request {{origin}} that {{opener}} opened. Follow the CLAUDE.md of this
 repository and the skills it names, but do not change any file: you only read.
 
 People answered the pull request since the bot last did. Their review threads
