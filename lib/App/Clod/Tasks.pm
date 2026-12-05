@@ -2184,7 +2184,10 @@ C<($job, $config, $gh, $args, $spoke, $tree, $tools, %fix)>.  The claude run of
 L</spoke_fix>, in C<$tree>, where C<%fix> has C<branch>, C<base> and C<prior>.
 If the run asked a question, changed nothing, or failed, it finishes or fails
 the job and returns undef.  If it committed, it returns the work for
-L</push_or_keep>, with C<refusals>, as L</refusals> gives them.
+L</push_or_keep>, with C<refusals>, as L</refusals> gives them.  Only the
+commits that the run made count, by L<App::Clod::Spoke/unpublished>: a run
+that checked out another branch of the spoke and committed nothing of its own
+made no change.
 
 A run that made no commit and was L</stopped> fails the job, as L</refused>
 says.  That is a run that says in C<blocked> what kept it from finishing,
@@ -2219,7 +2222,7 @@ sub fix_run ( $job, $config, $gh, $args, $spoke, $tree, $tools, %fix ) {
     ) // return;
     my %usage   = usage_of($outcome);
     my $answer  = $outcome->{structured} // {};
-    my $commits = $spoke->commits_since( $tree, "origin/$fix{base}" );
+    my $commits = $spoke->unpublished($tree);
     if ( !$outcome->{ok} && !$commits ) {
         $job->fail( { repo => $repo, error => "the run failed: $outcome->{stderr}", %usage } );
         return;

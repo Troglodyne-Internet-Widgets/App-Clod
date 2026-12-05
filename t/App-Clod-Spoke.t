@@ -114,6 +114,7 @@ subtest worktree => sub {
     git( q{-C}, "$tree", qw{commit --quiet --allow-empty -m work} );
     ok( -e $tree->child('hook-ran'), 'a commit in the worktree runs the repository\'s own pre-commit hook' );
     is( $spoke->commits_since( $tree, 'origin/main' ), 1, 'the commit counts' );
+    is( $spoke->unpublished($tree),                    1, 'and no branch on GitHub has it yet' );
 
     my $sha = $spoke->push_branch( $tree, 'clod/1-test' );
     is( git( '--git-dir', "$bare", 'rev-parse', 'clod/1-test' ), $sha, 'the push puts the commit on the remote branch' );
@@ -125,6 +126,7 @@ subtest worktree => sub {
     ok( !-d $tree, 'the worktree can be removed' );
     my $again = $spoke->worktree( $dir, existing => 'clod/1-test' );
     is( git( '-C', "$again", 'rev-parse', 'HEAD' ), $sha, 'and made again from the pushed branch' );
+    is( $spoke->unpublished($again),                0,    'whose commit a branch on GitHub has now, so it is no commit of this worktree' );
     $again->remove_tree;
     like( dies { $spoke->worktree( $tmp->child( 'ws', 'work', 4, 'Test-Org', 'one' ), existing => 'clod/1-test' ) }, qr/already\ used\ by\ worktree/, 'a worktree deleted behind the back of git still holds its branch' );
     $spoke->prune_worktrees;
