@@ -2190,7 +2190,7 @@ that checked out another branch of the spoke and committed nothing of its own
 made no change.
 
 A run that made no commit and was L</stopped> fails the job, as L</refused>
-says.  That is a run that says in C<blocked> what kept it from finishing,
+says, and first says why on the origin, as L</say_blocked> does.  That is a run that says in C<blocked> what kept it from finishing,
 whether or not claude refused calls.  A run that made no commit, and says in
 C<blocked> that it finished, finishes as C<no_change>, also when claude
 refused some of its calls.  Its result keeps them in C<denied>.
@@ -2237,7 +2237,7 @@ sub fix_run ( $job, $config, $gh, $args, $spoke, $tree, $tools, %fix ) {
         return;
     }
     if ( !$commits && stopped($outcome) ) {
-        $job->fail( { repo => $repo, error => refused($outcome), %{ refusals($outcome) }, summary => $answer->{summary}, %usage } );
+        $job->fail( { repo => $repo, error => refused($outcome), %{ refusals($outcome) }, summary => $answer->{summary}, say_blocked( $job, $gh, $item, $repo, { answer => $answer, refusals => refusals($outcome) } ), %usage } );
         return;
     }
     if ( !$commits ) {
@@ -2609,7 +2609,8 @@ if claude had refused nothing: the replies, the draft state, and the comment.
 Its result keeps the refused calls in C<denied>.  A run that made no commit
 and says in C<blocked> what kept it from finishing fails the job, as
 L</address_run> says, also when claude refused nothing, unless the host lacks
-a package.  A run that committed
+a package.  Then the only thing on the pull request is the comment of
+L</say_blocked>, which says that the run made no commit and why.  A run that committed
 and says in C<blocked> that something kept it from finishing pushes its
 commits, and the comment of the job says what the run said, as
 L</unfinished_note> gives it.
@@ -2754,8 +2755,9 @@ what the host lacks, and the work has its answer in C<lacks>, also when it is
 undef.  A missing package can be the cause, because a program that the host
 does not have gets no rule, and the run cannot run it.  If the host lacks a
 package, the job notes it, and what claude refused and the run said.  If the
-host lacks nothing, and the run was L</stopped>, it fails the job, as
-L</refused> says, and returns undef.  If the run says that it finished, the
+host lacks nothing, and the run was L</stopped>, it comments on the pull
+request as L</say_blocked> does, fails the job, as L</refused> says, and
+returns undef.  If the run says that it finished, the
 work goes on as if claude had refused nothing.  A run that made no commit,
 with nothing refused and nothing in C<blocked>, does not ask here.
 
@@ -2822,7 +2824,7 @@ sub address_run ( $job, $config, $gh, $args, $spoke, $tree, $tools, %address ) {
     my $lacks = $work{lacks} = branch_packages( $job, $config, $tree );
     log_note( $job, 'waits for ' . join( q{ }, @{ $lacks->{missing} } ) . ", which the branch declares and the host lacks.\n" . refused($outcome) ) if $lacks;
     if ( !$lacks && stopped($outcome) ) {
-        $job->fail( { repo => $repo, error => refused($outcome), %{ refusals($outcome) }, summary => $answer->{summary}, %usage } );
+        $job->fail( { repo => $repo, error => refused($outcome), %{ refusals($outcome) }, summary => $answer->{summary}, say_blocked( $job, $gh, $item, $repo, \%work ), %usage } );
         return;
     }
     return \%work;
@@ -2964,14 +2966,63 @@ Returns Str, the paragraph, or an empty list.
 sub unfinished_note ( $work, $job_id ) {
     my $refusals = $work->{refusals}    // {};
     my $why      = $refusals->{blocked} // return;
-    my @denied   = @{ $refusals->{denied} // [] };
+    return join q{ }, "The run did not finish this change. It says: $why", denied_note( $refusals, $job_id ), 'A person must finish the change, or ask the bot here to finish it.';
+}
+
+=func denied_note
+
+C<(\%refusals, $job_id)>.  The sentence of L</unfinished_note> and
+L</say_blocked> that counts the calls that claude refused, by tool, and names
+the job, whose result and evidence hold the calls.  C<\%refusals> is what
+L</refusals> gives.  The calls themselves stay off the forge, because a
+command can name a host or a path.
+
+Returns Str, the sentence, or an empty list when claude refused nothing.
+
+    my @sentence = App::Clod::Tasks::denied_note( $work->{refusals}, $job->id );
+
+=cut
+
+sub denied_note ( $refusals, $job_id ) {
+    my @denied = @{ $refusals->{denied} // [] } or return;
     my %by_tool;
     $by_tool{ $_ =~ s/\(.*//sr }++ for @denied;
     my $tools = join q{, }, map { "$_ $by_tool{$_}" } sort keys %by_tool;
     my $calls = @denied == 1 ? 'one call' : scalar(@denied) . ' calls';
-    return join q{ }, "The run did not finish this change. It says: $why",
-      ( @denied ? "Claude refused $calls of the run ($tools). Job $job_id keeps them, on the dashboard and in `clod evidence $job_id`." : () ),
-      'A person must finish the change, or ask the bot here to finish it.';
+    return "Claude refused $calls of the run ($tools). Job $job_id keeps them, on the dashboard and in `clod evidence $job_id`.";
+}
+
+=func say_blocked
+
+C<($job, $gh, $item, $repo, \%work)>.  Comments on the origin C<$item> when
+the run in C<$repo> made no commit and was L</stopped>, just before the job
+fails.  The comment says that the run made no commit, then what the run says
+in C<blocked>, as L</denied_note> counts the refused calls, then the
+C<summary> of the run, which holds what it found.  C<\%work> has C<refusals>,
+as L</refusals> gives them, and C<answer>, the answer of the run.  Without
+it, the reason is only in the result of the failed job, where the person who
+asked does not look.
+
+The comment cannot say that a change was made, so it is safe where a reply
+of the run is not.  If GitHub refuses the comment, the job notes it, and it
+still fails with the reason.
+
+Returns a list for the result of the job: C<comment_url> and the URL of the
+comment, or nothing when GitHub refused it.
+
+    $job->fail( { error => refused($outcome), App::Clod::Tasks::say_blocked( $job, $gh, $item, $repo, $work ) } );
+
+=cut
+
+sub say_blocked ( $job, $gh, $item, $repo, $work ) {
+    my $refusals = $work->{refusals}                    // {};
+    my $summary  = ( $work->{answer} // {} )->{summary} // q{};
+    my $first    = join q{ },   "The run in $repo made no commit, so it changed nothing.", ( defined $refusals->{blocked} ? "It says: $refusals->{blocked}" : () ), denied_note( $refusals, $job->id ), 'A person must finish the change, or ask the bot here to finish it.';
+    my $body     = join "\n\n", $first, ( $summary ne q{} ? ( 'The summary of the run:', $summary ) : () );
+    my $said     = eval { $gh->comment( $item->@{qw(repo number)}, $body ) };
+    return ( $said->{html_url} ? ( comment_url => $said->{html_url} ) : () ) if $said;
+    log_note( $job, 'could not say on ' . origin_of($item) . ' why the run made no commit: ' . ( split m{\n}, $@ )[0] );
+    return;
 }
 
 =func reply

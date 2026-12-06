@@ -637,10 +637,12 @@ subtest spoke_fix => sub {
     # A run can be blocked by something other than a refused call.
     my $fetch = 'The fetch of the release failed, so the vendored copy is not updated.';
     answer( { title => 't', summary => 'Not updated.', blocked => $fetch } );
+    @calls = ();
     my $unfetched = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/two', instructions => 'x' } );
-    is( $unfetched->{state},          'failed',                                       'a run that commits nothing and says what blocked it fails, also when claude refused nothing' ) or diag Mojo::Util::dumper $unfetched->{result};
-    is( $unfetched->{result}{error},  "the run made no commit\nThe run says: $fetch", 'and its error says what the run said, with no list of refused calls' );
-    is( scalar @{ calls_of('pull') }, 1,                                              'and it opens nothing' );
+    is( $unfetched->{state},                                             'failed',                                       'a run that commits nothing and says what blocked it fails, also when claude refused nothing' ) or diag Mojo::Util::dumper $unfetched->{result};
+    is( $unfetched->{result}{error},                                     "the run made no commit\nThe run says: $fetch", 'and its error says what the run said, with no list of refused calls' );
+    is( calls_of('pull'),                                                [],                                             'and it opens nothing' );
+    is( [ map { [ $_->[1], $_->[2]{body} ] } @{ calls_of('comment') } ], [ [ '/repos/Test-Org/one/issues/7/comments', "The run in Test-Org/two made no commit, so it changed nothing. It says: $fetch A person must finish the change, or ask the bot here to finish it.\n\nThe summary of the run:\n\nNot updated." ] ], 'but says on the origin that it made no commit, what blocked it, and its summary' );
 
     @calls = ();
     answer( { title => 't', summary => 'Renamed the sub.', blocked => 'git push was refused, so the callers in bin/ are not renamed.' }, commit => 1, denied => [ { tool_name => 'Bash', tool_use_id => 'x', tool_input => { command => 'rtk git push' } } ] );
@@ -991,6 +993,7 @@ subtest spoke_address => sub {
     like( $refused->{result}{error}, qr/Bash\(rtk\ git\ commit\ -m\ x\)/, 'and names the refused call' );
     is( calls_of('reply'), [], 'and replies to nobody' );
 
+    @calls = ();
     my @commit = ( denied => [ { tool_name => 'Bash', tool_use_id => 'x', tool_input => { command => 'rtk git commit -m x' } } ] );
     answer( { summary => 'Renamed.', blocked => 'git commit was refused, so the rename is not committed.', replies => [ { id => 21, body => 'Done.' } ] }, @commit );
     my $blocked = run_job( spoke_address => { item => $pr, repo => 'Test-Org/one', instructions => 'answer them' } );
@@ -998,6 +1001,11 @@ subtest spoke_address => sub {
     my $says = qr/The\ run\ says:\ git\ commit\ was\ refused/;
     like( $blocked->{result}{error}, qr/Bash\(rtk\ git\ commit\ -m\ x\)\n$says/, 'and names the refused call and what the run said' );
     is( calls_of('reply'), [], 'and replies to nobody' );
+    my ($why)    = map { $_->[2]{body} } @{ calls_of('comment') };
+    my $it_says  = qr/It\ says:\ git\ commit\ was\ refused/;
+    my $one_call = qr/refused\ one\ call\ of\ the\ run\ \(Bash\ 1\)\./;
+    like( $why, qr/made\ no\ commit .* $it_says .* $one_call\ Job\ $blocked->{id}\ keeps\ them/sx, 'and its comment counts the refused calls and names the job that keeps them' );
+    unlike( $why, qr/rtk\ git\ commit/, 'but does not quote them, because a command can name a host or a path' );
 
     answer( { summary => 'The name is right already. The tests pass.', blocked => q{}, replies => [ { id => 21, body => 'The name is right already.' } ] }, denied => [ { tool_name => 'Bash', tool_use_id => 'x', tool_input => { command => 'cd t && prove -l' } } ] );
     my $finished = run_job( spoke_address => { item => $pr, repo => 'Test-Org/one', instructions => 'answer them' } );
@@ -1008,10 +1016,24 @@ subtest spoke_address => sub {
     @calls = ();
     my $fetch = 'The fetch of the release failed, so the vendored copy is not updated.';
     answer( { summary => 'Not updated.', blocked => $fetch, replies => [ { id => 21, body => 'Updated.' } ] } );
+    $state{comment} = { html_url => 'https://test.test/comment' };
     my $unfetched = run_job( spoke_address => { item => $pr, repo => 'Test-Org/one', instructions => 'answer them' } );
-    is( $unfetched->{state},                        'failed',                                       'an answer to a review that commits nothing and says what blocked it fails, also when claude refused nothing' ) or diag Mojo::Util::dumper $unfetched->{result};
-    is( $unfetched->{result}{error},                "the run made no commit\nThe run says: $fetch", 'and its error says what the run said, with no list of refused calls' );
-    is( [ calls_of('reply'), calls_of('comment') ], [ [], [] ],                                     'and says nothing on the pull request' );
+    delete $state{comment};
+    is( $unfetched->{state},               'failed',                                       'an answer to a review that commits nothing and says what blocked it fails, also when claude refused nothing' ) or diag Mojo::Util::dumper $unfetched->{result};
+    is( $unfetched->{result}{error},       "the run made no commit\nThe run says: $fetch", 'and its error says what the run said, with no list of refused calls' );
+    is( $unfetched->{result}{comment_url}, 'https://test.test/comment',                    'and its result links the comment' );
+    is( calls_of('reply'),                 [],                                             'and replies to nobody, because a reply can say that a change was made' );
+    is(
+        [ map { [ $_->[1], $_->[2]{body} ] } @{ calls_of('comment') } ], [ [ '/repos/Test-Org/one/issues/11/comments', "The run in Test-Org/one made no commit, so it changed nothing. It says: $fetch A person must finish the change, or ask the bot here to finish it.\n\nThe summary of the run:\n\nNot updated." ] ],
+        'but says in one comment on the pull request that it made no commit, what blocked it, and its summary'
+    );
+
+    @calls = ();
+    $state{refuse_comment} = 1;
+    answer( { summary => 'Not updated.', blocked => $fetch, replies => [] } );
+    my $unsaid = run_job( spoke_address => { item => $pr, repo => 'Test-Org/one', instructions => 'answer them' } );
+    delete $state{refuse_comment};
+    is( [ @{ $unsaid->{result} }{qw{error blocked}} ], [ "the run made no commit\nThe run says: $fetch", $fetch ], 'a comment that GitHub refuses still leaves the reason in the failed job' ) or diag Mojo::Util::dumper $unsaid->{result};
 
     @calls = ();
     answer( { summary => 'Renamed half.', blocked => 'git push was refused, so the callers in bin/ are not renamed.', replies => [ { id => 21, body => 'Renamed in lib/.' } ] }, commit => 1, denied => [ { tool_name => 'Bash', tool_use_id => 'x', tool_input => { command => 'rtk git push' } } ] );
@@ -2651,7 +2673,10 @@ subtest 'a branch that needs system packages' => sub {
     my $lacks_nothing = run_job( spoke_address => { item => { %item, kind => 'address_review', is_pr => 1, number => 101 }, repo => 'Test-Org/one' } );
     is( $lacks_nothing->{state}, 'failed', 'with nothing missing, a run that commits nothing because claude refused a call still fails' );
     like( $lacks_nothing->{result}{error}, qr/made\ no\ commit .* Bash\(ffmpeg\ -version\)/s, 'and names the refused call' );
-    is( [ calls_of('reply'), calls_of('comment') ], [ [], [] ], 'and says nothing on the pull request' );
+    my $one_call  = qr/refused\ one\ call\ of\ the\ run\ \(Bash\ 1\)/;
+    my $no_commit = qr/The\ run\ in\ Test-Org\/one\ made\ no\ commit/;
+    is( calls_of('reply'),                                  [],                                                         'and replies to nobody' );
+    is( [ map { $_->[2]{body} } @{ calls_of('comment') } ], [ match qr/\A$no_commit .* $one_call .* Tested\ it\.\z/s ], 'but says on the pull request that it made no commit, and counts the refused call' );
 
     # A resumed run that did its work, with one call refused along the way.
     @calls                  = ();
