@@ -35,6 +35,8 @@ subtest validate => sub {
     is( $config->{bot_email},                                                                         'test-bot@users.noreply.github.com', 'the commit address defaults to the no-reply one' );
     is( $config->{evidence},                                                                          '/bogus/workspace/evidence',         'the evidence of failed jobs defaults to the workspace' );
     is( App::Clod::Config::validate( { %minimal, evidence => '/bogus/state/evidence' } )->{evidence}, '/bogus/state/evidence',             'and goes where the configuration says, such as beside the database that a rebuild keeps' );
+    is( $config->{assets},                                                                            '/bogus/workspace/assets',           'the files of the pages default to the workspace' );
+    is( App::Clod::Config::validate( { %minimal, assets => '/bogus/state/assets' } )->{assets},       '/bogus/state/assets',               'and go where the configuration says' );
     is( $config->{claude}{bin},                                                                       'claude',                            'the claude section gets its defaults' );
     is( $config->{agent_own_lib},                                                                     undef,                               'with no agent lib, the agent has no own lib' );
     ok( ( grep { $_ eq 'Bash(clod-cpm:*)' } @{ $config->{claude}{allowed_tools} } ), 'a run that changes a repository may install a module into it' );

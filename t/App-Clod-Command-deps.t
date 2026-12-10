@@ -36,11 +36,13 @@ $deps->redefine( install          => sub ( $lib, @modules ) { push @did, "instal
 $deps->redefine( install_programs => sub ($lib) { push @did, "programs $lib";                     return } );
 $deps->redefine( outdated         => sub ($lib) { return [ { module => 'Foo', version => '1', latest => '2' } ] } );
 $deps->redefine( upgrade          => sub ($lib) { push @did, "upgrade $lib"; return [ { module => 'Foo', version => '1', latest => '2' } ] } );
+my $assets = Test::MockModule->new('App::Clod::Assets');
+$assets->redefine( fetch => sub ( $dir, $ua ) { push @did, "assets $dir"; return ('bootstrap/5.3.8/css/bootstrap.min.css') } );
 
 subtest 'clod deps' => sub {
     my $app = app_with( local_lib => '/bogus/perl5' );
-    $app->commands->run(qw{deps install});
-    is( \@did, [ 'install /bogus/perl5 Dzil::Plugin', 'install /bogus/perl5 Foo Bar' ], 'install installs what the checkout needs to build, and then to run, into the local lib' );
+    is( capture_stdout { $app->commands->run(qw{deps install}) }, "downloaded bootstrap/5.3.8/css/bootstrap.min.css\n",                                             'install prints each file of the pages that it downloaded' );
+    is( \@did,                                                    [ 'install /bogus/perl5 Dzil::Plugin', 'install /bogus/perl5 Foo Bar', "assets $tmp/ws/assets" ], 'it installs what the checkout needs to build, and then to run, into the local lib, and then downloads the files of the pages' );
 
     is( capture_stdout { $app->commands->run(qw{deps outdated}) }, "Foo\t1\t2\n", 'outdated prints each module with a newer release, and its versions' );
     @did = ();
@@ -50,14 +52,17 @@ subtest 'clod deps' => sub {
     my $tasks = Test::MockModule->new('App::Clod::Tasks');
     $tasks->redefine( agent_tools => sub ($config) { return qw{Perl::Critic Perl::Tidy} } );
     @did = ();
-    app_with( local_lib => '/bogus/perl5', agent_lib => '/bogus/agent-perl5' )->commands->run(qw{deps install});
-    is( \@did, [ 'install /bogus/perl5 Dzil::Plugin', 'install /bogus/perl5 Foo Bar', 'install /bogus/agent-perl5 Perl::Critic Perl::Tidy', 'programs /bogus/agent-perl5' ], 'with an agent lib, install fills it with the tools and the programs of the agent too' );
+    capture_stdout { app_with( local_lib => '/bogus/perl5', agent_lib => '/bogus/agent-perl5' )->commands->run(qw{deps install}) };
+    is( \@did, [ 'install /bogus/perl5 Dzil::Plugin', 'install /bogus/perl5 Foo Bar', 'install /bogus/agent-perl5 Perl::Critic Perl::Tidy', 'programs /bogus/agent-perl5', "assets $tmp/ws/assets" ], 'with an agent lib, install fills it with the tools and the programs of the agent too' );
     @did = ();
-    app_with( agent_lib => '/bogus/agent-perl5' )->commands->run(qw{deps install});
-    is( \@did, [ 'install /bogus/agent-perl5 Perl::Critic Perl::Tidy', 'programs /bogus/agent-perl5' ], 'and with an agent lib alone, only it' );
+    capture_stdout { app_with( agent_lib => '/bogus/agent-perl5' )->commands->run(qw{deps install}) };
+    is( \@did, [ 'install /bogus/agent-perl5 Perl::Critic Perl::Tidy', 'programs /bogus/agent-perl5', "assets $tmp/ws/assets" ], 'and with an agent lib alone, only it' );
+    @did = ();
+    capture_stdout { app_with()->commands->run(qw{deps install}) };
+    is( \@did, ["assets $tmp/ws/assets"], 'and with neither lib, install still downloads the files of the pages' );
 
     like( dies { $app->commands->run(qw{deps sideways}) },       qr/\AUsage:\ clod\ deps/,                     'anything else prints the usage' );
-    like( dies { app_with()->commands->run(qw{deps outdated}) }, qr/names\ no\ local_lib\ and\ no\ agent_lib/, 'and with neither lib, it says so' );
+    like( dies { app_with()->commands->run(qw{deps outdated}) }, qr/names\ no\ local_lib\ and\ no\ agent_lib/, 'and with neither lib, outdated says so' );
 };
 
 done_testing;

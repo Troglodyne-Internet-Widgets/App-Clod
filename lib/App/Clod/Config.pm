@@ -41,6 +41,7 @@ our %SCHEMA = (
         bot               => $LOGIN,
         workspace         => { type => 'string', minLength => 1 },
         evidence          => { type => 'string', minLength => 1 },
+        assets            => { type => 'string', minLength => 1 },
         conformance_cache => { type => 'string', minLength => 1 },
         auth              => section(
             {
@@ -159,6 +160,7 @@ sub validate ($raw) {
     $config->{minion}            //= "sqlite:$config->{workspace}/minion.db";
     $config->{bot_email}         //= "$config->{bot}\@users.noreply.github.com";
     $config->{evidence}          //= "$config->{workspace}/evidence";
+    $config->{assets}            //= "$config->{workspace}/assets";
     $config->{agent_own_lib}     //= "$config->{workspace}/agent-own-lib" if $config->{agent_lib};
     $config->{conformance_cache} //= App::Clod::Harness::default_cache();
     $config->{harness_lib}       //= "$config->{workspace}/harness-lib" if $config->{agent_lib};
@@ -310,6 +312,15 @@ Default F<evidence> in the workspace.  The worker makes it mode 0700, so the
 account of C<run_as>, which shares the group of the workspace, cannot read
 it.  Put it where a rebuild of the host keeps it, beside the Minion
 database, for the evidence to outlive the host.
+
+=item assets
+
+The directory of the files of Bootstrap that the pages load, which
+C<clod deps install> downloads, and the bot serves under F</assets>.  See
+L<App::Clod::Assets>.  Default F<assets> in the workspace.  The files there are
+mode 0644, so only the bot can change them.  The browser also checks the
+stylesheets and the script against the hash in the page, so one that was
+changed stops the page from drawing, and runs nothing.
 
 =item conformance_cache
 

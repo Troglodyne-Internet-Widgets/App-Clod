@@ -14,6 +14,7 @@ use Digest::SHA ();
 use File::ShareDir();
 use Time::HiRes ();
 
+use App::Clod::Assets();
 use App::Clod::Config();
 use App::Clod::Tasks();
 
@@ -108,6 +109,7 @@ sub startup ($self) {
     my $running = running_commit();
     $self->helper( running => sub { $running } );
     $self->helper( viewer  => sub ($c) { viewer( $c, $config ) } );
+    $self->helper( asset   => sub ( $c, $name ) { App::Clod::Assets::asset( $c, $config->{assets}, $name ) } );
     push @{ $self->commands->namespaces }, 'App::Clod::Command';
 
     # The cookie of a login with GitHub: signed with a key of ours, and not sent along with a post from another site.
@@ -127,6 +129,9 @@ sub startup ($self) {
         $c->render( json => { error => 'an action needs the header X-Clod-Action: yes' }, status => 403 );
         return;
     };
+
+    # Before the under of the login, so that the login page can load them.
+    $self->routes->get('/assets/*file')->to( cb => sub ($c) { App::Clod::Assets::serve( $c, $config->{assets} ) } );
 
     if ( $config->{github_oauth} ) {
         $self->routes->get('/login')->to('login#page');
@@ -394,7 +399,8 @@ Minion::Admin under F</minion> shows them.
 
 Serves the health page at F</>, its JSON under F</api>, and Minion::Admin under
 F</minion>, all behind the C<auth> configuration or the login with GitHub.  See
-L</AUTHENTICATION>.
+L</AUTHENTICATION>.  It also serves the files of Bootstrap under F</assets>,
+without a login, so that the login page can load them too.
 
 =item C<clod minion worker>
 
@@ -545,6 +551,12 @@ L<App::Clod::Tasks/branch_packages>.
 
 =back
 
+The page and the login page load Bootstrap and its icons from the bot itself,
+under F</assets>, with a C<Cache-Control> of a year, because the path of each
+file holds its version.  C<clod deps install> downloads them at setup.  Until
+it has, the pages load them from the CDN, and an action item says so.  See
+L<App::Clod::Assets>.
+
 The header of the page shows the short sha of the commit that the page runs.
 With the login with GitHub, it also shows the avatar of the person, with their
 login as its text, and a Logout button.
@@ -642,6 +654,7 @@ answer.  To change a request, add a comment.
 
 =head1 SEE ALSO
 
+L<App::Clod::Assets>
 L<App::Clod::Config>
 L<App::Clod::Tasks>
 L<App::Clod::Harness>
