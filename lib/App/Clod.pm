@@ -156,8 +156,6 @@ sub startup ($self) {
     $act->post('/jobs/:id/ignore')->to('dashboard#ignore');
     $act->post('/harness/fix')->to('dashboard#harness_fix');
     $act->post('/self/update')->to('dashboard#self_update');
-    $act->post('/plugins/update')->to('dashboard#plugin_update');
-    $act->post('/deps/upgrade')->to('dashboard#deps_upgrade');
     $act->post('/packages/install')->to('dashboard#packages_install');
     return;
 }
@@ -514,15 +512,13 @@ critic policy flags, goes to a claude run.
 
 =item * Update, when the bot is out of date, queues
 L<App::Clod::Tasks/self_update>.  The bot is out of date when its checkout is
-behind its upstream, or when it runs another commit than its checkout has.
+behind its upstream, or when it runs another commit than its checkout has,
+when a Perl module in C<local_lib> has a newer release on CPAN, when the
+agent lacks a tool in C<agent_lib>, or a tool there has a newer release, or
+when a plugin of the account that claude runs as is behind its marketplace.
+One item names every reason, and its one button brings all of them up to
+date, and restarts the bot when it then would run old code.
 L<App::Clod::Tasks/self_check> finds that out every half hour.
-
-=item * Update plugins, when a plugin of the account that claude runs as is
-behind its marketplace, queues L<App::Clod::Tasks/plugin_update>.
-
-=item * Upgrade modules, when a Perl module in C<local_lib> has a newer
-release on CPAN, queues L<App::Clod::Tasks/deps_upgrade>, which upgrades them
-there and restarts the bot.
 
 =item * Install packages, when a spoke declares system packages that the host
 lacks, queues L<App::Clod::Tasks/packages_install>, which installs them with

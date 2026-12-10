@@ -206,17 +206,19 @@ sub action_items ( $self, $budget, $outages = [] ) {
 =method self_items
 
 C<($minion, $check)>, with C<$check> the result of the last
-L<App::Clod::Tasks/self_check>.  The action items that it calls for: a bot
-behind its upstream, or a checkout that the bot does not run yet, with an
-Update button, and plugins behind their marketplace, with an Update plugins
-button, and Perl modules in C<local_lib> with a newer release, with an Upgrade
-modules button, and tools that the agent lacks, or that have a newer release,
-in C<agent_lib>, with an Install tools button, and each spoke that declares
-system packages that the host lacks, with an Install packages button, and,
-with no button, each spoke that declares no package of this host for a
-dependency, and each test of a dependency that fails, with all of the
-packages of its spoke there.  While a job for a button waits or runs, the item names it, and has
-no button.
+L<App::Clod::Tasks/self_check>.  The action items that it calls for.  The
+first says that the bot is out of date, with one Update button, which
+L<App::Clod::Tasks/self_update> does, and names each reason: a checkout
+behind its upstream, or one that the bot does not run yet, Perl modules in
+C<local_lib> with a newer release, tools that the agent lacks, or that have
+a newer release, in C<agent_lib>, and plugins behind their marketplace.
+There is no such item when there is no reason.  Then each spoke that
+declares system packages that the host lacks, with an Install packages
+button.  With no button: each part of the check that failed, so that the bot
+cannot tell whether that part is up to date, each spoke that declares no
+package of this host for a dependency, and each test of a dependency that
+fails, with all of the packages of its spoke there.  While a job for a button
+waits or runs, the item names it, and has no button.
 
 Returns HashRef, each item, as a list.  The list is empty when there is no
 C<$check>.
@@ -227,34 +229,31 @@ C<$check>.
 
 sub self_items ( $self, $minion, $check ) {
     return if !$check;
-    my @items;
+    my ( @why, @items );
     my $at      = $check->{checkout} // {};
     my $running = $self->running     // {};
     if ( $at->{error} ) {
         push @items, { level => 'warning', text => "The bot cannot tell whether it is up to date: $at->{error}" };
     }
     elsif ( $at->{head} ) {
-        my @why;
-        push @why,   "its checkout is $at->{behind} commit(s) behind upstream"                                                                                       if $at->{behind};
-        push @why,   'its checkout is at ' . substr( $at->{head}, 0, 7 ) . ', which it does not run yet'                                                             if !$at->{behind} && $at->{head} ne ( $running->{sha} // q{} );
-        push @items, button_item( $minion, 'self_update', 'The bot is out of date: ' . join( q{, and }, @why ) . q{.}, { label => 'Update', act => 'self/update' } ) if @why;
+        push @why, "Its checkout is $at->{behind} commit(s) behind upstream."                           if $at->{behind};
+        push @why, 'Its checkout is at ' . substr( $at->{head}, 0, 7 ) . ', which it does not run yet.' if !$at->{behind} && $at->{head} ne ( $running->{sha} // q{} );
     }
-    my @behind = grep { App::Clod::Claude::is_behind($_) } @{ $check->{plugins} // [] };
-    push @items, button_item( $minion, 'plugin_update', 'Plugins have a newer version: ' . join( q{, }, map { "$_->{id} $_->{version} to $_->{latest}" } @behind ) . q{.}, { label => 'Update plugins', act => 'plugins/update' } ) if @behind;
-    push @items, { level => 'warning', text => "The bot cannot tell whether its plugins are up to date: $check->{plugin_error}" } if $check->{plugin_error};
     my @old = @{ $check->{deps} // [] };
-    push @items, button_item( $minion, 'deps_upgrade', 'Perl modules have a newer release: ' . join( q{, }, map { "$_->{module} $_->{version} to $_->{latest}" } @old ) . q{.}, { label => 'Upgrade modules', act => 'deps/upgrade' } ) if @old;
+    push @why, 'Perl modules have a newer release: ' . join( q{, }, map { "$_->{module} $_->{version} to $_->{latest}" } @old ) . q{.} if @old;
     push @items, { level => 'warning', text => "The bot cannot tell whether its Perl modules are up to date: $check->{deps_error}" } if $check->{deps_error};
     my $tools = $check->{agent_deps} // {};
-    my @why   = (
-        ( @{ $tools->{missing}  // [] } ? 'The agent lacks these tools: ' . join( q{, }, @{ $tools->{missing} } ) . q{.}                                                                   : () ),
-        ( @{ $tools->{outdated} // [] } ? 'Tools of the agent have a newer release: ' . join( q{, }, map { "$_->{module} $_->{version} to $_->{latest}" } @{ $tools->{outdated} } ) . q{.} : () ),
-    );
-    push @items, button_item( $minion, 'deps_upgrade', join( q{ }, @why ), { label => 'Install tools', act => 'deps/upgrade' } ) if @why;
+    push @why, 'The agent lacks these tools: ' . join( q{, }, @{ $tools->{missing} } ) . q{.}                                                                   if @{ $tools->{missing}  // [] };
+    push @why, 'Tools of the agent have a newer release: ' . join( q{, }, map { "$_->{module} $_->{version} to $_->{latest}" } @{ $tools->{outdated} } ) . q{.} if @{ $tools->{outdated} // [] };
     push @items, { level => 'warning', text => "The bot cannot tell whether the tools of the agent are up to date: $check->{agent_deps_error}" } if $check->{agent_deps_error};
+    my @behind = grep { App::Clod::Claude::is_behind($_) } @{ $check->{plugins} // [] };
+    push @why, 'Plugins have a newer version: ' . join( q{, }, map { "$_->{id} $_->{version} to $_->{latest}" } @behind ) . q{.} if @behind;
+    push @items, { level => 'warning', text => "The bot cannot tell whether its plugins are up to date: $check->{plugin_error}" } if $check->{plugin_error};
+    unshift @items, button_item( $minion, 'self_update', join( q{ }, 'The bot is out of date.', @why ), { label => 'Update', act => 'self/update' } ) if @why;
     my $packages = $check->{system_packages}                                   // {};
     my $packager = ( $self->clod_config->{system_packages} // {} )->{packager} // 'system';
     my $host     = join( q{ }, grep { defined } @{ $check->{system_host} // {} }{qw{distro release}} ) || 'this host';
+
     for my $repo ( sort keys %$packages ) {
         my $lacks      = $packages->{$repo};
         my @needs      = @{ $lacks->{needs}      // [] };
@@ -432,40 +431,6 @@ rendered the JSON.
 sub self_update ($self) {
     my $minion = $self->minion;
     return $self->render( json => { queued => App::Clod::Tasks::pending_job( $minion, 'self_update' ) // $minion->enqueue('self_update') } );
-}
-
-=method plugin_update
-
-Queues an L<App::Clod::Tasks/plugin_update>, unless one waits or runs, and says
-which.
-
-Returns Bool, what L<Mojolicious::Controller/render> returns: true when it
-rendered the JSON.
-
-    my $rendered = $c->plugin_update;
-
-=cut
-
-sub plugin_update ($self) {
-    my $minion = $self->minion;
-    return $self->render( json => { queued => App::Clod::Tasks::pending_job( $minion, 'plugin_update' ) // $minion->enqueue('plugin_update') } );
-}
-
-=method deps_upgrade
-
-Queues an L<App::Clod::Tasks/deps_upgrade>, unless one waits or runs, and says
-which.
-
-Returns Bool, what L<Mojolicious::Controller/render> returns: true when it
-rendered the JSON.
-
-    my $rendered = $c->deps_upgrade;
-
-=cut
-
-sub deps_upgrade ($self) {
-    my $minion = $self->minion;
-    return $self->render( json => { queued => App::Clod::Tasks::pending_job( $minion, 'deps_upgrade' ) // $minion->enqueue('deps_upgrade') } );
 }
 
 =func harness_pulls

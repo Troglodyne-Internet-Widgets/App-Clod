@@ -67,8 +67,6 @@ our %TASKS = (
     harness_fix        => \&harness_fix,
     self_check         => \&self_check,
     self_update        => \&self_update,
-    plugin_update      => \&plugin_update,
-    deps_upgrade       => \&deps_upgrade,
     packages_install   => \&packages_install,
     packages_restore   => \&packages_restore,
 );
@@ -4102,17 +4100,55 @@ sub lacks_of ( $config, $declared, $host, $has = {} ) {
 
 =func self_update
 
-From the dashboard.  Pulls the L<App::Clod/checkout> from its upstream, fast
-forward only, and restarts the units of C<restart_units> when the worker runs
-another commit than the checkout then has, as L</restart_and_finish> does.
-With a C<local_lib>, it first installs there what the new commit needs, as
-L<App::Clod::Deps/install> does, and with an C<agent_lib>, the programs of
-L<App::Clod::Deps/install_programs>.  It queues a L</recheck>.  Its result has
-C<from> and C<to>, the head before and after the pull, and C<restarted>, the
-units.
+From the Update button of the dashboard.  Brings every part of the bot that
+L</self_check> compares up to date, in this order:
+
+=over
+
+=item 1.
+
+Pulls the L<App::Clod/checkout> from its upstream, fast forward only.  With a
+C<local_lib>, when the worker runs another commit than the checkout then has,
+it installs there what that commit needs, as L<App::Clod::Deps/install_deps>
+does.  When the pull or the install dies, the job fails, and nothing after
+it runs or restarts.  A bot that runs from no checkout skips this step.
+
+=item 2.
+
+With a C<local_lib>, upgrades the modules there that have a newer release, as
+L<App::Clod::Deps/upgrade> does.
+
+=item 3.
+
+With an C<agent_lib>, installs the tools of L</agent_tools> that it lacks,
+and the programs of L<App::Clod::Deps/install_programs>, and upgrades those
+there with a newer release.
+
+=item 4.
+
+Updates each plugin that L<App::Clod::Claude/is_behind> finds behind its
+marketplace, with C<claude plugin update>, for the account that claude runs
+as, in the scope that L<App::Clod::Claude/plugins> gives.  Without a scope,
+Claude Code would pick one from the directory of the worker.
+
+=back
+
+A step of 2 to 4 that dies does not stop the next one.  Then it queues a
+L</recheck>, and restarts the units of C<restart_units>, as
+L</restart_and_finish> does, when the worker would otherwise run old code: a
+commit that it does not run, or a module of C<local_lib> that it upgraded.
+The next claude run loads the tools of the agent and the plugins, so they
+restart nothing.
+
+Its result has C<from> and C<to>, the head before and after the pull,
+C<upgraded> and C<agent_upgraded>, what it found outdated,
+C<agent_installed>, the tools that it installed, C<updated>, the ids of the
+plugins, and C<restarted>, the units.  When a step died, the job fails, after
+the restart, with C<error>, which names each such step and why.
 
 Returns Bool, what C<finish> or C<fail> of L<Minion::Job> returns.  Returns
-nothing when it restarts the units, as L</restart_and_finish> does.
+nothing when it restarts the units, as L</restart_and_finish> does.  Dies
+when the pull or the install of step 1 dies.
 
     my $ok = App::Clod::Tasks::self_update( $job, $config );
 
@@ -4141,43 +4177,71 @@ sub recheck ($job) {
 }
 
 sub self_update ( $job, $config ) {
-    my $dir    = App::Clod::checkout() // return $job->fail( { error => 'the bot does not run from a git checkout' } );
-    my $git    = spoke( $config, 'App-Clod' );
-    my %result = ( from => $git->git( q{-C}, "$dir", qw{rev-parse HEAD} ) );
-    $git->git_remote( q{-C}, "$dir", qw{fetch --quiet origin} );
-    $git->git( q{-C}, "$dir", qw{merge --ff-only --quiet}, '@{upstream}' );
-    $result{to} = $git->git( q{-C}, "$dir", qw{rev-parse HEAD} );
-    recheck($job);
-    return $job->finish( { %result, restarted => [] } ) if $result{to} eq ( ( $job->app->running // {} )->{sha} // q{} );
+    my ( $lib, $agent ) = @$config{qw{local_lib agent_lib}};
+    my %result = ( upgraded => [], updated => [] );
+    my $new    = 0;
+    if ( my $dir = App::Clod::checkout() ) {
+        my $git = spoke( $config, 'App-Clod' );
+        $result{from} = $git->git( q{-C}, "$dir", qw{rev-parse HEAD} );
+        $git->git_remote( q{-C}, "$dir", qw{fetch --quiet origin} );
+        $git->git( q{-C}, "$dir", qw{merge --ff-only --quiet}, '@{upstream}' );
+        $result{to} = $git->git( q{-C}, "$dir", qw{rev-parse HEAD} );
+        $new = $result{to} ne ( ( $job->app->running // {} )->{sha} // q{} );
+        App::Clod::Deps::install_deps( $lib, $dir ) if $new && $lib;
+    }
 
-    App::Clod::Deps::install_deps( $config->{local_lib}, $dir ) if $config->{local_lib};
-    App::Clod::Deps::install_programs( $config->{agent_lib} )   if $config->{agent_lib};
-    return restart_and_finish( $job, $config, \%result );
+    my @errors;
+    my $step = sub ( $name, $code ) {
+        push @errors, "$name: " . ( $@ =~ s{\s+\z}{}r ) if !eval { $code->(); 1 };
+        return;
+    };
+    $step->( 'upgrade of local_lib' => sub { $result{upgraded} = App::Clod::Deps::upgrade($lib) } ) if $lib;
+    $step->(
+        'tools of the agent' => sub {
+            my @missing = App::Clod::Deps::missing( $agent, agent_tools($config) );
+            App::Clod::Deps::install( $agent, @missing );
+            App::Clod::Deps::install_programs($agent);
+            @result{qw{agent_installed agent_upgraded}} = ( \@missing, App::Clod::Deps::upgrade($agent) );
+        }
+    ) if $agent;
+    $step->(
+        plugins => sub {
+            my $claude = claude($config);
+            $result{updated} = [ map { local ($_) = $_; $claude->cli( qw{plugin update --scope}, @{$_}{qw{scope id}} ); $_->{id} } grep { App::Clod::Claude::is_behind($_) } @{ $claude->plugins } ];
+        }
+    );
+    recheck($job);
+    $result{error} = join q{; }, @errors if @errors;
+    return restart_and_finish( $job, $config, \%result ) if $new || @{ $result{upgraded} };
+    my $end = @errors ? 'fail' : 'finish';
+    return $job->$end( { %result, restarted => [] } );
 }
 
 =func restart_and_finish
 
 C<($job, $config, \%result)>.  Restarts the units of C<restart_units>, and
-finishes the job with C<%result> and C<restarted>, the units.  It restarts
+finishes the job with C<%result> and C<restarted>, the units, or fails it
+with them when C<%result> has an C<error>.  It restarts
 its own unit, the one that its process runs in, last, after it finishes,
 because the restart stops it.  With no C<restart_units>, it restarts nothing,
 and C<restart> in the result says that a person must.
 
-Returns Bool, what C<finish> of L<Minion::Job> returns, when there is no unit
-to restart.  Returns nothing when it restarts units.
+Returns Bool, what C<finish> or C<fail> of L<Minion::Job> returns, when there
+is no unit to restart.  Returns nothing when it restarts units.
 
     return App::Clod::Tasks::restart_and_finish( $job, $config, \%result );
 
 =cut
 
 sub restart_and_finish ( $job, $config, $result ) {
+    my $end   = defined $result->{error} ? 'fail' : 'finish';
     my @units = @{ $config->{restart_units} };
-    return $job->finish( { %$result, restarted => [], restart => 'restart_units names no unit, so a person must restart the bot' } ) if !@units;
+    return $job->$end( { %$result, restarted => [], restart => 'restart_units names no unit, so a person must restart the bot' } ) if !@units;
     my $own    = own_unit() // q{};
     my @others = grep { $_ ne $own } @units;
     foreach my $unit (@others) { restart_unit($unit) }
     my @mine = grep { $_ eq $own } @units;
-    $job->finish( { %$result, restarted => [ @others, @mine ] } );
+    $job->$end( { %$result, restarted => [ @others, @mine ] } );
     foreach my $unit (@mine) { restart_unit($unit) }
     return;
 }
@@ -4199,39 +4263,6 @@ Returns a list of Str, the names of the modules.
 sub agent_tools ($config) {
     my @profiles = App::Clod::Harness::critic_profiles( $config->{harness}, cache => $config->{conformance_cache} );
     return ( @App::Clod::Deps::TOOLS, App::Clod::Deps::policies(@profiles) );
-}
-
-=func deps_upgrade
-
-From the dashboard.  Upgrades the modules in C<local_lib> that have a newer
-release, as L<App::Clod::Deps/upgrade> does, and then restarts the units, as
-L</restart_and_finish> does, so the bot loads them.  With an C<agent_lib>, it
-also installs the tools of L</agent_tools> that it lacks, and upgrades those
-there with a newer release.  The next claude run loads them, so they restart
-nothing.  It queues a L</recheck>.  Its result has C<upgraded> and
-C<agent_upgraded>, what it found outdated, and C<agent_installed>.
-
-Returns Bool, what C<finish> or C<fail> of L<Minion::Job> returns.  Returns
-nothing when it restarts the units, as L</restart_and_finish> does.
-
-    my $ok = App::Clod::Tasks::deps_upgrade( $job, $config );
-
-=cut
-
-sub deps_upgrade ( $job, $config ) {
-    my ( $lib, $agent ) = @$config{qw{local_lib agent_lib}};
-    return $job->fail( { error => 'clod.conf names no local_lib and no agent_lib' } ) if !$lib && !$agent;
-    my %result = ( upgraded => [] );
-    if ($agent) {
-        my @missing = App::Clod::Deps::missing( $agent, agent_tools($config) );
-        App::Clod::Deps::install( $agent, @missing );
-        App::Clod::Deps::install_programs($agent);
-        @result{qw{agent_installed agent_upgraded}} = ( \@missing, App::Clod::Deps::upgrade($agent) );
-    }
-    $result{upgraded} = App::Clod::Deps::upgrade($lib) if $lib;
-    recheck($job);
-    return $job->finish( \%result ) if !@{ $result{upgraded} };
-    return restart_and_finish( $job, $config, \%result );
 }
 
 =func own_unit
@@ -4269,29 +4300,6 @@ sub restart_unit ($unit) {
     my $err = q{};
     IPC::Run::run( [ qw{sudo -n /usr/bin/systemctl restart --no-block}, $unit ], '<', \undef, '>', \my $out, '2>', \$err ) or die "restart $unit: $err\n";
     return;
-}
-
-=func plugin_update
-
-From the dashboard.  Updates each plugin that L<App::Clod::Claude/is_behind>
-finds behind its marketplace, with C<claude plugin update>, for the account
-that claude runs as, in the scope that L<App::Clod::Claude/plugins> gives.
-Without a scope, Claude Code would pick one from the directory of the
-worker.  The next run of claude loads the new version, so
-nothing restarts.  It queues a L</recheck>.  Its result has C<updated>, the
-ids.
-
-Returns Bool, what C<finish> or C<fail> of L<Minion::Job> returns: true when Minion stored the new state of the job.
-
-    my $ok = App::Clod::Tasks::plugin_update( $job, $config );
-
-=cut
-
-sub plugin_update ( $job, $config ) {
-    my $claude  = claude($config);
-    my @updated = map { local ($_) = $_; $claude->cli( qw{plugin update --scope}, @{$_}{qw{scope id}} ); $_->{id} } grep { App::Clod::Claude::is_behind($_) } @{ $claude->plugins };
-    recheck($job);
-    return $job->finish( { updated => \@updated } );
 }
 
 =func packages_install

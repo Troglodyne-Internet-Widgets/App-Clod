@@ -2140,11 +2140,13 @@ subtest 'self_check and self_update' => sub {
     is( git( q{-C}, "$checkout", qw{rev-parse HEAD} ), $second,                                                    'it pulls the new commit' );
     is( \@restarted,                                   [qw{clod-test.test.service clod-worker-test.test.service}], 'and restarts the units, its own one last' );
     is( $update->{result}{restarted},                  \@restarted,                                                'and says which' );
+    is( $update->{result}{updated},                    ['kit@m'],                                                  'and updates the plugins that are behind' );
+    is( \@updated,                                     [ [qw{plugin update --scope user kit@m}] ],                 'with claude plugin update in the scope of the install, and not in one that Claude Code guesses from the directory of the worker, and not the others' );
 
     @restarted = ();
     $running   = { sha => $second, short => substr $second, 0, 7 };
     my $again = run_job('self_update');
-    is( [ $again->{result}{to}, \@restarted ], [ $second, [] ], 'with nothing new, and the new commit running, it restarts nothing' );
+    is( [ $again->{state}, $again->{result}{to}, \@restarted ], [ 'finished', $second, [] ], 'with nothing new, and the new commit running, it restarts nothing, because the next claude run loads the plugins' );
 
     git( q{-C}, "$checkout", qw{reset --quiet --hard}, $first );
     $running = { sha => $first, short => substr $first, 0, 7 };
@@ -2153,42 +2155,68 @@ subtest 'self_check and self_update' => sub {
     git( q{-C}, "$checkout", qw{add local} );
     git( q{-C}, "$checkout", qw{-c user.name=t -c user.email=t@test.test commit --quiet -m local} );
     @restarted = ();
-    is( run_job('self_update')->{state}, 'failed', 'a checkout with commits of its own is not merged, and the update fails' );
-    is( \@restarted,                     [],       'and restarts nothing' );
+    @updated   = ();
+    is( run_job('self_update')->{state}, 'failed',   'a checkout with commits of its own is not merged, and the update fails' );
+    is( [ \@restarted, \@updated ],      [ [], [] ], 'and restarts nothing, and updates nothing after the pull' );
 
-    # With a local lib, the update installs what the new commit needs before
-    # it restarts, and an upgrade of the modules restarts too.
+    # With a local lib, the update installs what the new commit needs, and
+    # upgrades what has a newer release, before it restarts, and with an agent
+    # lib, it installs what the agent lacks, and upgrades it.
     my @deps;
     my $deps = Test::MockModule->new('App::Clod::Deps');
-    $deps->redefine( listdeps         => sub ($dir) { push @deps, "listdeps $dir";   return qw{Foo Bar} } );
-    $deps->redefine( authordeps       => sub ($dir) { push @deps, "authordeps $dir"; return qw{Dzil::Plugin} } );
-    $deps->redefine( install          => sub ( $lib, @modules ) { push @deps, "install $lib @modules"; return } );
+    $deps->redefine( listdeps   => sub ($dir) { push @deps, "listdeps $dir";   return qw{Foo Bar} } );
+    $deps->redefine( authordeps => sub ($dir) { push @deps, "authordeps $dir"; return qw{Dzil::Plugin} } );
+    $deps->redefine( install    => sub ( $lib, @modules ) { push @deps, "install $lib @modules"; return } );
+    $deps->redefine(
+        missing => sub ( $lib, @modules ) {
+            return grep { index( $_, 'Lacked' ) >= 0 } @modules;
+        }
+    );
     $deps->redefine( outdated         => sub ($lib) { return [ { module => 'Foo', version => '1', latest => '2' } ] } );
     $deps->redefine( upgrade          => sub ($lib) { push @deps, "upgrade $lib";  return [ { module => 'Foo', version => '1', latest => '2' } ] } );
     $deps->redefine( install_programs => sub ($lib) { push @deps, "programs $lib"; return } );
+    $tasks->redefine( agent_tools => sub ($config) { return qw{Tool::Had Tool::Lacked} } );
     $app->clod_config->{local_lib} = '/bogus/perl5';
     $app->clod_config->{agent_lib} = '/bogus/agent-perl5';
     git( q{-C}, "$checkout", qw{reset --quiet --hard}, '@{upstream}' );
-    $commit->('four');
+    my $fourth = $commit->('four');
     @restarted = ();
+    @updated   = ();
     my $with_lib = run_job('self_update');
-    delete $app->clod_config->{agent_lib};
-    is( [ $with_lib->{state}, \@deps ], [ 'finished', [ "authordeps $checkout", 'install /bogus/perl5 Dzil::Plugin', "listdeps $checkout", 'install /bogus/perl5 Foo Bar', 'programs /bogus/agent-perl5' ] ], 'with a local lib, the update installs what the checkout needs to build before it asks what it needs to run, and the programs of the agent lib' ) or diag Mojo::Util::dumper $with_lib->{result};
-    is( scalar @restarted,              2,                                                                                                                                                                    'and then restarts' );
+    is(
+        [ $with_lib->{state}, \@deps ],
+        [ 'finished',         [ "authordeps $checkout", 'install /bogus/perl5 Dzil::Plugin', "listdeps $checkout", 'install /bogus/perl5 Foo Bar', 'upgrade /bogus/perl5', 'install /bogus/agent-perl5 Tool::Lacked', 'programs /bogus/agent-perl5', 'upgrade /bogus/agent-perl5' ] ],
+        'with a local lib, the update installs what the checkout needs to build before it asks what it needs to run, then upgrades the local lib, then installs what the agent lib lacks, its programs, and upgrades it'
+    ) or diag Mojo::Util::dumper $with_lib->{result};
+    like( $with_lib->{result}, { to => $fourth, upgraded => [ { module => 'Foo' } ], agent_installed => ['Tool::Lacked'], agent_upgraded => [ { module => 'Foo' } ], updated => ['kit@m'] }, 'and its result says what each step did' );
+    is( [ scalar @restarted, scalar @updated ], [ 2, 1 ], 'and it updates the plugins, and restarts once' );
 
     is( run_job('self_check')->{result}{deps}, [ { module => 'Foo', version => '1', latest => '2' } ], 'the check lists the modules with a newer release' );
+    delete $app->clod_config->{agent_lib};
+    $running   = { sha => $fourth, short => substr $fourth, 0, 7 };
     @deps      = ();
     @restarted = ();
-    run_job('deps_upgrade');
-    is( [ \@deps, scalar @restarted ], [ ['upgrade /bogus/perl5'], 2 ], 'an upgrade of the modules upgrades them in the local lib, and restarts' );
+    my $upgraded = run_job('self_update');
+    is( [ $upgraded->{state}, \@deps, scalar @restarted ], [ 'finished', ['upgrade /bogus/perl5'], 2 ], 'with the new commit running, an upgrade of the modules installs nothing for the commit, upgrades the local lib, and restarts, so that the worker loads them' );
+
     $deps->redefine( upgrade => sub ($lib) { return [] } );
     @restarted = ();
-    is( [ run_job('deps_upgrade')->{result}, \@restarted ], [ { upgraded => [] }, [] ], 'and with nothing to upgrade, restarts nothing' );
+    my $nothing = run_job('self_update');
+    is( [ $nothing->{state}, $nothing->{result}{upgraded}, \@restarted ], [ 'finished', [], [] ], 'and with nothing to upgrade, it restarts nothing' );
+
+    $deps->redefine( upgrade => sub ($lib) { return [ { module => 'Foo', version => '1', latest => '2' } ] } );
+    $claude->redefine( cli => sub ( $, @args ) { die "the marketplace bogus did not answer\n" } );
+    @restarted = ();
+    my $broken = run_job('self_update');
+    like( $broken, { state => 'failed', result => { error => qr/\Aplugins:\ the\ marketplace\ bogus\ did\ not\ answer\z/, upgraded => [ { module => 'Foo' } ] } }, 'a step that dies fails the update, and says which step and why' );
+    is( scalar @restarted, 2, 'after the restart that the steps before it called for' );
     delete $app->clod_config->{local_lib};
 
-    my $plugins = run_job('plugin_update');
-    is( $plugins->{result}{updated}, ['kit@m'],                                  'the plugins that are behind are updated' );
-    is( \@updated,                   [ [qw{plugin update --scope user kit@m}] ], 'with claude plugin update in the scope of the install, and not in one that Claude Code guesses from the directory of the worker, and the others are not' );
+    $claude->redefine( cli => sub ( $, @args ) { push @updated, [@args]; return q{} } );
+    $self->redefine( checkout => sub { return } );
+    @updated = ();
+    my $installed = run_job('self_update');
+    is( [ $installed->{state}, $installed->{result}{from}, \@updated ], [ 'finished', undef, [ [qw{plugin update --scope user kit@m}] ] ], 'a bot that runs from no checkout pulls nothing, and still updates the rest' );
 
     my $checks = $minion->jobs( { tasks => ['self_check'], states => ['inactive'] } );
     is( $checks->total, 1, 'each action queues a new check, so its action item does not wait half an hour, and no second while one waits' );
@@ -2266,11 +2294,15 @@ subtest 'the agent lib' => sub {
     my $claude = Test::MockModule->new('App::Clod::Claude');
     $claude->redefine( plugins => sub ($) { [] } );
 
+    # So that the update pulls no checkout: the tests may run from one.
+    my $clod = Test::MockModule->new('App::Clod');
+    $clod->redefine( checkout => sub { return } );
+
     $config->{agent_lib} = '/bogus/agent-perl5';
     my $check = run_job('self_check');
     is( $check->{result}{agent_deps}, { missing => [ 'Perl::Critic::Policy::Variables::RequireNoAutovivification', 'clod-cpm' ], outdated => [ { module => 'Perl::Tidy', version => '1', latest => '2' } ] }, 'the check says what the agent lib lacks, and what has a newer release' );
 
-    my $upgrade = run_job('deps_upgrade');
+    my $upgrade = run_job('self_update');
     is( \@did,                                  [ 'install /bogus/agent-perl5 Perl::Critic::Policy::Variables::RequireNoAutovivification', 'programs /bogus/agent-perl5', 'upgrade /bogus/agent-perl5' ], 'an upgrade installs what the agent lib lacks, and its programs, and upgrades what is outdated' );
     is( [ $upgrade->{state}, \@restarted ],     [ 'finished', [] ],                                                                                                                                       'and restarts nothing, because the next claude run loads them' );
     is( App::Clod::Tasks::claude($config)->lib, '/bogus/agent-perl5',                                                                                                                                     'and claude runs with the agent lib' );

@@ -376,7 +376,7 @@ F<clod.conf>, they go into a local lib that the service user owns as well,
 which comes first on the C<PERL5LIB> of the units.  Then the bot can install
 what a new version of itself needs, and upgrade what has a newer release, with
 no sudo.  The command C<clod deps> runs these from the shell, and the
-dashboard runs them from its buttons.
+dashboard runs them from its Update button.
 
 cpm installs a module into a local lib even when the perl has it already, so
 the local lib holds a copy of every module, and an upgrade there wins.
