@@ -33,7 +33,7 @@ $t->ua->on( start => sub ( $ua, $tx ) { $tx->req->headers->header( 'X-Test-User'
 my $minion = $t->app->minion;
 
 # Each task finishes, or fails, with the result it is given, in place of its real work.
-for my $task (qw{harness_scan inbox_poll assigned_sweep activity_sweep spoke_sweep upstream_sweep release_sweep loc_sweep spoke_fix spoke_address triage reply create_repo file_issues harness_fix self_check self_update plugin_update deps_upgrade packages_install packages_restore}) {
+for my $task (qw{harness_scan inbox_poll assigned_sweep activity_sweep spoke_sweep upstream_sweep release_sweep loc_sweep spoke_fix spoke_address triage reply create_repo file_issues harness_fix self_check self_update packages_install packages_restore}) {
     $minion->add_task( $task => sub ( $job, @args ) { my $r = $job->info->{notes}{result}; $job->info->{notes}{fail} ? $job->fail($r) : $job->finish($r) } );
 }
 
@@ -45,6 +45,17 @@ sub action_texts () {
 sub action_about ($pattern) {
     my $json = $t->tx->res->json;
     return ( grep { $_->{text} =~ $pattern } @{ $json->{actions} } )[0];
+}
+
+sub actions_naming ($job) {
+    my $json = $t->tx->res->json;
+    return [ grep { ( $_->{job} // 0 ) == $job } @{ $json->{actions} } ];
+}
+
+sub buttons_of (@acts) {
+    my $json = $t->tx->res->json;
+    my %act  = map { $_ => 1 } @acts;
+    return [ grep { $act{ $_->{act} } } map { @{ $_->{buttons} // [] } } @{ $json->{actions} } ];
 }
 
 sub job ( $task, $result, %opt ) {
@@ -195,54 +206,78 @@ subtest 'an update of the bot' => sub {
     is( $running, $RUNNING, 'the page runs the commit that running_commit gave at startup' );
     $t->get_ok('/api/overview')->status_is(200)->json_is( '/running' => $running, 'the overview names the commit that the page runs' );
 
-    job( self_check => { checked_at => time, running => $running, checkout => { head => $running->{sha}, upstream => 'f' x 40, behind => 2, ahead => 0 }, plugins => [ { id => 'kit@m', version => '0.9', latest => '0.10' }, { id => 'ok@m', version => '1', latest => '1' } ] } );
+    my $behind = { head => $running->{sha}, upstream => 'f' x 40, behind => 2, ahead => 0 };
+    my %tools  = ( missing => ['Perl::Critic::Policy::ProhibitPipeOpen'], outdated => [ { module => 'Perl::Tidy', version => '1', latest => '2' } ] );
+    job(
+        self_check => {
+            checked_at   => time,
+            running      => $running,
+            checkout     => $behind,
+            plugins      => [ { id     => 'kit@m',     version => '0.9',  latest => '0.10' }, { id => 'ok@m', version => '1', latest => '1' } ],
+            deps         => [ { module => 'Try::Tiny', version => '0.30', latest => '0.32' } ],
+            agent_deps   => \%tools,
+            plugin_error => 'the marketplace bogus did not answer',
+        }
+    );
     $minion->perform_jobs;
     $t->get_ok('/api/overview')->status_is(200);
-    my $behind = action_about(qr/out\ of\ date/);
-    like( $behind, { text => qr/2\ commit\(s\)\ behind\ upstream/, buttons => [ { label => 'Update', act => 'self/update' } ] }, 'a bot behind its upstream can be updated' );
-    my $plugins = action_about(qr/Plugins/);
-    like( $plugins, { text => qr/kit\@m\ 0\.9\ to\ 0\.10\.\z/, buttons => [ { label => 'Update plugins', act => 'plugins/update' } ] }, 'and a plugin behind its marketplace, compared as a version' );
-    unlike( $plugins->{text}, qr/ok\@m/, 'and not a plugin that is current' );
+    is( buttons_of(qw{self/update deps/upgrade plugins/update}), [ { label => 'Update', act => 'self/update' } ], 'a bot behind in every way has one button that updates it' );
+    my $update   = action_about(qr/out\ of\ date/);
+    my $checkout = qr/2\ commit\(s\)\ behind\ upstream\./;
+    my $modules  = qr/Try::Tiny\ 0\.30\ to\ 0\.32\./;
+    my $lacks    = qr/lacks\ these\ tools:\ \S+ProhibitPipeOpen\./;
+    my $agent    = qr/$lacks.+Perl::Tidy\ 1\ to\ 2\./;
+    my $plugins  = qr/kit\@m\ 0\.9\ to\ 0\.10\.\z/;
+    like(
+        $update,
+        {
+            text    => qr/$checkout.+$modules.+$agent.+$plugins/,
+            buttons => [ { label => 'Update', act => 'self/update' } ],
+        },
+        'which names the checkout, the modules, the tools of the agent and the plugins, compared as a version, and has one Update button'
+    );
+    unlike( $update->{text}, qr/ok\@m/, 'and not a plugin that is current' );
+    like( action_about(qr/cannot\ tell\ whether\ its\ plugins/), { level => 'warning', text => qr/bogus\ did\ not\ answer/ }, 'a check that failed is still an item of its own, with no button' );
 
     $t->post_ok( '/act/self/update' => \%act )->status_is(200);
     my $res    = $t->tx->res;
     my $queued = $res->json->{queued};
-    is( $minion->job($queued)->info->{task}, 'self_update', 'Update queues self_update' );
+    is( $minion->job($queued)->info->{task},                                          'self_update', 'Update queues self_update' );
+    is( $minion->jobs( { tasks => ['self_update'], states => ['inactive'] } )->total, 1,             'and only it' );
     $t->post_ok( '/act/self/update' => \%act )->status_is(200)->json_is( '/queued' => $queued, 'and a second press no second one' );
     $t->get_ok('/api/overview')->status_is(200);
     like( action_about(qr/out\ of\ date/), { job => $queued, text => qr/It\ is\ queued\.\z/ }, 'and while it waits, the item names it' );
-    $t->post_ok( '/act/plugins/update' => \%act )->status_is(200);
-    $res = $t->tx->res;
-    is( $minion->job( $res->json->{queued} )->info->{task}, 'plugin_update', 'Update plugins queues plugin_update' );
+    ok( !action_about(qr/out\ of\ date/)->{buttons}, 'and has no button' );
+    is( actions_naming($queued), [ action_about(qr/out\ of\ date/) ], 'and no other item names it' );
+    $t->post_ok( '/act/deps/upgrade'   => \%act )->status_is( 404, 'the buttons that the item replaced have no route' );
+    $t->post_ok( '/act/plugins/update' => \%act )->status_is( 404, 'neither of them' );
     $minion->perform_jobs;
+
+    my $check = $minion->enqueue( self_check => [] => { delay => 60 } );
+    $t->get_ok('/api/overview')->status_is(200);
+    my $rechecked = action_about(qr/out\ of\ date/);
+    like( $rechecked, { job => $check, text => qr/A\ new\ check\ is\ queued\.\z/ }, 'after the update, the item names the check that it queued' );
+    ok( !$rechecked->{buttons}, 'and has no button, because the check will say whether the update worked' );
+    is( actions_naming($check), [$rechecked], 'and no other item names the check' );
+    $minion->job($check)->remove;
 
     job( self_check => { checked_at => time, running => $running, checkout => { head => 'e' x 40, upstream => 'e' x 40, behind => 0, ahead => 0 }, plugins => [] } );
     $minion->perform_jobs;
     $t->get_ok('/api/overview')->status_is(200);
     like( action_about(qr/out\ of\ date/)->{text}, qr/at\ eeeeeee,\ which\ it\ does\ not\ run\ yet/, 'a pulled checkout that the bot does not run yet can be updated too' );
 
-    job( self_check => { checked_at => time, running => $running, checkout => { head => $running->{sha}, upstream => $running->{sha}, behind => 0, ahead => 0 }, plugins => [], deps => [ { module => 'Try::Tiny', version => '0.30', latest => '0.32' } ] } );
+    my $current = { head => $running->{sha}, upstream => $running->{sha}, behind => 0, ahead => 0 };
+    job( self_check => { checked_at => time, running => $running, checkout => $current, plugins => [] } );
     $minion->perform_jobs;
     $t->get_ok('/api/overview')->status_is(200);
-    ok( !action_about(qr/out\ of\ date|Plugins/), 'and an up-to-date bot is no action item' );
-    like( action_about(qr/Perl\ modules/), { text => qr/Try::Tiny\ 0\.30\ to\ 0\.32/, buttons => [ { label => 'Upgrade modules', act => 'deps/upgrade' } ] }, 'a module with a newer release can be upgraded' );
-    job( self_check => { checked_at => time, running => $running, checkout => { head => $running->{sha}, upstream => $running->{sha}, behind => 0, ahead => 0 }, plugins => [], agent_deps => { missing => ['Perl::Critic::Policy::ProhibitPipeOpen'], outdated => [ { module => 'Perl::Tidy', version => '1', latest => '2' } ] } } );
-    $minion->perform_jobs;
-    $t->get_ok('/api/overview')->status_is(200);
-    my $tools = action_about(qr/agent/);
-    like( $tools,         { text => qr/lacks\ these\ tools:\ \S+ProhibitPipeOpen\./, buttons => [ { label => 'Install tools', act => 'deps/upgrade' } ] }, 'tools that the agent lacks can be installed' );
-    like( $tools->{text}, qr/Perl::Tidy\ 1\ to\ 2\.\z/,                                                                                                    'and so can those with a newer release' );
-    $t->post_ok( '/act/deps/upgrade' => \%act )->status_is(200);
-    $res = $t->tx->res;
-    is( $minion->job( $res->json->{queued} )->info->{task}, 'deps_upgrade', 'Upgrade modules queues deps_upgrade' );
-    $minion->perform_jobs;
+    ok( !action_about(qr/out\ of\ date/), 'an up-to-date bot is no action item' );
 
-    my $check = $minion->enqueue( self_check => [] => { delay => 60 } );
+    job( self_check => { checked_at => time, running => $running, checkout => $current, plugins => [], agent_deps => { missing => [], outdated => $tools{outdated} } } );
+    $minion->perform_jobs;
     $t->get_ok('/api/overview')->status_is(200);
-    my $rechecked = action_about(qr/agent/);
-    like( $rechecked, { job => $check, text => qr/A\ new\ check\ is\ queued\.\z/ }, 'after the action, the item names the check that it queued' );
-    ok( !$rechecked->{buttons}, 'and has no button, because the check will say whether the action worked' );
-    $minion->job($check)->remove;
+    my $newer    = qr/Tools\ of\ the\ agent\ have\ a\ newer\ release:/;
+    my $outdated = qr/$newer\ Perl::Tidy\ 1\ to\ 2\./;
+    like( action_about(qr/out\ of\ date/), { text => qr/\AThe\ bot\ is\ out\ of\ date\.\ $outdated\z/, buttons => [ { label => 'Update', act => 'self/update' } ] }, 'one reason alone is the item, with the same button' );
 };
 
 subtest listed => sub {
