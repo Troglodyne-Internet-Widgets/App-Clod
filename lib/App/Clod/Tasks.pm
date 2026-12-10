@@ -17,6 +17,7 @@ use Text::ParseWords ();
 use Time::HiRes      qw{time};
 use YAML::XS         ();
 
+use App::Clod::Assets();
 use App::Clod::Budget();
 use App::Clod::Claude();
 use App::Clod::CodeOwners();
@@ -67,6 +68,7 @@ our %TASKS = (
     harness_fix        => \&harness_fix,
     self_check         => \&self_check,
     self_update        => \&self_update,
+    assets_fetch       => \&assets_fetch,
     packages_install   => \&packages_install,
     packages_restore   => \&packages_restore,
 );
@@ -4134,7 +4136,8 @@ Claude Code would pick one from the directory of the worker.
 =back
 
 A step of 2 to 4 that dies does not stop the next one.  Then it queues a
-L</recheck>, and restarts the units of C<restart_units>, as
+L</recheck>, and an L</assets_fetch>, which the restarted worker runs, so that
+it downloads the files that the new commit names.  Then it restarts the units of C<restart_units>, as
 L</restart_and_finish> does, when the worker would otherwise run old code: a
 commit that it does not run, or a module of C<local_lib> that it upgraded.
 The next claude run loads the tools of the agent and the plugins, so they
@@ -4159,21 +4162,52 @@ our $CGROUP = '/proc/self/cgroup';
 =func recheck
 
 C<($job)>.  Queues a L</self_check>, so that the action items of the dashboard
-show what the button of C<$job> changed.  It waits C<$RECHECK_DELAY> seconds,
-so that it does not start in the worker that the job then restarts.  No second
-one, while one waits.
+show what the button of C<$job> changed, as L</after_restart> does.
 
     App::Clod::Tasks::recheck($job);
+
+=func after_restart
+
+C<($job, $task)>.  Queues a job of C<$task>, with no arguments, that waits
+C<$RECHECK_DELAY> seconds, so that it does not start in the worker that
+C<$job> then restarts.  The restarted worker runs it with the code of the new
+commit.  No second one, while one waits.
+
+    App::Clod::Tasks::after_restart( $job, 'assets_fetch' );
 
 =cut
 
 our $RECHECK_DELAY = 60;
 
 sub recheck ($job) {
+    return after_restart( $job, 'self_check' );
+}
+
+sub after_restart ( $job, $task ) {
     my $minion = $job->minion;
-    return if $minion->jobs( { tasks => ['self_check'], states => ['inactive'] } )->total;
-    $minion->enqueue( self_check => [] => { delay => $RECHECK_DELAY } );
+    return if $minion->jobs( { tasks => [$task], states => ['inactive'] } )->total;
+    $minion->enqueue( $task => [] => { delay => $RECHECK_DELAY } );
     return;
+}
+
+=func assets_fetch
+
+C<($job, $config)>.  Downloads the files of the pages, as
+L<App::Clod::Assets/install> does.
+L</self_update> queues it, so that the worker that runs the new commit
+downloads the files that this commit names.  Its result has C<downloaded>,
+the paths.
+
+Returns Bool, what C<finish> of L<Minion::Job> returns.  Dies as
+L<App::Clod::Assets/fetch> dies, which fails the job.
+
+    my $ok = App::Clod::Tasks::assets_fetch( $job, $config );
+
+=cut
+
+sub assets_fetch ( $job, $config ) {
+    my @fetched = App::Clod::Assets::install($config);
+    return $job->finish( { downloaded => \@fetched } );
 }
 
 sub self_update ( $job, $config ) {
@@ -4211,6 +4245,7 @@ sub self_update ( $job, $config ) {
         }
     );
     recheck($job);
+    after_restart( $job, 'assets_fetch' );
     $result{error} = join q{; }, @errors if @errors;
     return restart_and_finish( $job, $config, \%result ) if $new || @{ $result{upgraded} };
     my $end = @errors ? 'fail' : 'finish';

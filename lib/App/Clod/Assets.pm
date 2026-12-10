@@ -87,6 +87,22 @@ sub fetch ( $dir, $ua = Mojo::UserAgent->new( request_timeout => 30 ) ) {
     return @fetched;
 }
 
+=func install
+
+C<($config)>, F<clod.conf>.  Downloads the files into its C<assets>, as
+L</fetch> does, with its C<http_timeout>.
+
+Returns a list of Str, the paths that it downloaded, as L</fetch> does.  Dies
+as L</fetch> dies.
+
+    my @fetched = App::Clod::Assets::install($config);
+
+=cut
+
+sub install ($config) {
+    return fetch( $config->{assets}, Mojo::UserAgent->new( request_timeout => $config->{http_timeout} ) );
+}
+
 =func missing
 
 C<($dir)>.  The paths of the files of C<%ASSETS> that C<$dir> lacks.  It
