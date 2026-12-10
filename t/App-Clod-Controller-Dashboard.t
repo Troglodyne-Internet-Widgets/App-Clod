@@ -151,6 +151,44 @@ subtest 'a harness fix that waits for review' => sub {
     $minion->perform_jobs;
 };
 
+subtest 'the harness fixes of several spokes, read once' => sub {
+    $minion->reset( { all => 1 } );
+    my $now     = int time;
+    my %failing = ( checks => [ { check => 'CLAUDE.md', status => 'fail' } ] );
+    my $scan    = { checked_at => $now, checks => ['CLAUDE.md'], repos => { map { ( "Test-Org/$_" => {%failing} ) } qw{after before seen} } };
+    $scan->{repos}{'Test-Org/seen'}{fix_pr} = 'https://github.com/Test-Org/seen/pull/7';
+    my $before = job( harness_fix => { pr_url => 'https://github.com/Test-Org/before/pull/5' }, notes => { repo => 'Test-Org/before' } );
+    job( harness_fix => { pr_url => 'https://github.com/Test-Org/after/pull/41' }, notes => { repo => 'Test-Org/after' } );
+    for my $other ( 1 .. 25 ) {
+        job( harness_fix => {}, notes => { repo => 'Test-Org/other', other => $other } );
+    }
+    job( harness_scan => $scan );
+    $minion->perform_jobs;
+    my $db = $minion->backend->sqlite->db;
+    $db->query( q{update minion_jobs set finished = datetime(?, 'unixepoch') where id = ?},                           $now - 60, $before );
+    $db->query( q{update minion_jobs set finished = datetime(?, 'unixepoch') where task = 'harness_fix' and id <> ?}, $now + 60, $before );
+
+    my $listings = 0;
+    my $backend  = Test::MockModule->new( ref $minion->backend );
+    my $list     = $backend->original('list_jobs');
+    $backend->redefine(
+        list_jobs => sub ( $self, $offset, $limit, $options = {} ) {
+            my %task  = map { $_ => 1 } @{ $options->{tasks}  // [] };
+            my %state = map { $_ => 1 } @{ $options->{states} // [] };
+            $listings++ if $task{harness_fix} && $state{finished};
+            return $list->( $self, $offset, $limit, $options );
+        }
+    );
+    $t->get_ok('/api/overview')->status_is(200);
+    $backend->unmock_all;
+
+    is( action_about(qr/\ATest-Org\/after\ /)->{link}{label},                                 '#41',   'a fix that finished after the scan links its pull request' );
+    is( [ map { $_->{label} } @{ action_about(qr/\ATest-Org\/before\ /)->{buttons} // [] } ], ['Fix'], 'a fix that finished before the scan does not, so Fix is there' );
+    is( action_about(qr/\ATest-Org\/seen\ /)->{link}{label},                                  '#7',    'and a spoke with no fix since links the pull request that the scan saw' );
+    ok( $listings <= 4, "the 27 finished harness fixes are read once for every spoke, 10 at a time, not once a spoke: $listings listings" );
+    $minion->reset( { all => 1 } );
+};
+
 subtest 'an update of the bot' => sub {
     my %act     = ( 'X-Clod-Action' => 'yes' );
     my $running = $t->app->running;

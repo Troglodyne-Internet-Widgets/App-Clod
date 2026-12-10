@@ -110,6 +110,40 @@ what the last job of a scheduled task returned:
 The Overview, Work and Harness tabs of the health page show the same results.
 The page and its `/api` are behind the `auth` configuration.
 
+## When the health page is slow
+
+A trace from the Performance panel of Chrome says which request is slow.
+Run `scripts/chrome-trace.pl` of this skill on the saved file:
+
+    perl .claude/skills/inspecting-clod/scripts/chrome-trace.pl ~/trace.json.gz
+
+A request that shows "did not finish" was still open when the trace stopped.
+For an endpoint under `/api`, time its action on `$host` with `clod eval`.
+That needs no login.  Keep a reference to the transaction, because the
+controller holds only a weak one:
+
+    use Time::HiRes ();
+    my $tx = Mojo::Transaction::HTTP->new;
+    $tx->req->method('GET');
+    $tx->req->url->parse('/api/overview');
+    my $c = App::Clod::Controller::Dashboard->new( app => app, tx => $tx );
+    my $t = Time::HiRes::time();
+    $c->overview;
+    printf "%.0f ms\n", 1000 * ( Time::HiRes::time() - $t );
+
+Send that file on standard input:
+`ssh $host 'cd $home && sudo ./clod-run.sh eval "$(cat)"' < time.pl`.
+
+To find the slow sub, profile the same call as `$user`:
+
+1. Make a directory with `mktemp -d`.
+2. Run the action under `perl -d:NYTProf`, with `start=no:savesrc=0` and a
+   file in that directory in `NYTPROF`.
+3. Call `DB::enable_profile()` just before the action.
+4. Print the top subs with `Devel::NYTProf::Data`, then remove the directory.
+
+`perl-slop:profiling-perl` says how to read the profile.
+
 ## Keep the secrets out of the transcript
 
 Do not print `clod.env` or a value of `clod.conf`.  They hold the tokens of
