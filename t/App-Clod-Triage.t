@@ -7,6 +7,8 @@ use Test2::V0;
 use Test2::Plugin::NoWarnings;
 use FindBin::libs;
 
+use JSON::Validator::Schema::Draft4 ();
+
 use App::Clod::Triage();
 
 my @spokes = qw{Test-Org/one Test-Org/two};
@@ -85,6 +87,7 @@ subtest 'what the API takes' => sub {
         is( [ untyped( App::Clod::Triage::schema( \@spokes, @$allow ) ) ], [], "$name, every typed keyword of the schema says its type" );
         my $sent = App::Clod::Triage::claude_schema( \@spokes, @$allow );
         is( [ grep { exists $sent->{$_} } qw{allOf anyOf oneOf} ], [], "$name, what claude gets has no allOf, anyOf or oneOf at its top level" );
+        is( JSON::Validator::Schema::Draft4->new($sent)->errors,   [], "$name, what claude gets is a draft-04 schema, which claude checks it against" );
         my @full = leaves( App::Clod::Triage::schema( \@spokes, @$allow )->{properties} );
         is( [ grep { m{$PATTERN} } leaves($sent) ], [], "$name, what claude gets has no pattern, which claude would compile as ECMA-262" );
         ok( ( grep { m{$PATTERN} } @full ), 'while the schema that validate holds the answer to keeps its patterns' );

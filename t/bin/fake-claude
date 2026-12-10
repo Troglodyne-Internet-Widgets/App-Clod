@@ -6,9 +6,11 @@ use re '/aasx';
 # Stands in for claude -p.  It reads the prompt, then prints the stream-json
 # lines named by FAKE_CLAUDE_STREAM, and records its arguments, its working
 # directory and the prompt where FAKE_CLAUDE_RECORD says, NUL between them.
-use Cwd        ();
-use IPC::Run   ();
-use Mojo::File ();
+use Cwd                             ();
+use IPC::Run                        ();
+use JSON::Validator::Schema::Draft4 ();
+use Mojo::File                      ();
+use Mojo::JSON                      ();
 
 # claude plugin is a command of the CLI and not a run, so it records nothing,
 # and commits nothing.  No plugin is installed.
@@ -31,6 +33,17 @@ if ( my $record = $ENV{FAKE_CLAUDE_RECORD} ) {
     open my $fh, '>', $record or die "$record: $!";
     print {$fh} join( "\0", Cwd::getcwd(), $prompt, @ARGV );
     close $fh or die "$record: $!";
+}
+
+# claude checks --json-schema against the draft-04 meta-schema before it runs,
+# and stops on an invalid one with nothing on standard output.
+my ($schema) = map { $ARGV[ $_ + 1 ] } grep { $ARGV[$_] eq '--json-schema' } 0 .. $#ARGV - 1;
+if ( defined $schema ) {
+    my @errors = @{ JSON::Validator::Schema::Draft4->new( Mojo::JSON::decode_json($schema) )->errors };
+    if (@errors) {
+        warn 'Error: --json-schema is not a valid JSON Schema: ', join( ', ', @errors ), "\n";
+        exit 1;
+    }
 }
 
 # FAKE_CLAUDE_ENV gets the names of the environment variables, one a line,
