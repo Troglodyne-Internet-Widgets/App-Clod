@@ -118,12 +118,13 @@ sub action_items ( $self, $budget, $outages = [] ) {
     else {
         my $m = $harness->{marketplace} // {};
         push @actions, { level => 'warning', text => "Marketplace: $m->{detail}." } if ( $m->{status} // q{} ) eq 'fail';
+        my $pulls;
         for my $repo ( sort keys %{ $harness->{repos} } ) {
             my @failing = grep { $_->{status} eq 'fail' } @{ $harness->{repos}{$repo}{checks} };
             next if !@failing;
             my $text  = "$repo fails " . scalar(@failing) . ' harness check(s): ' . join( q{, }, map { $_->{check} } @failing ) . q{.};
             my $fixer = harness_job( $minion, $repo );
-            my $pull  = !$fixer && harness_pull( $minion, $repo, $harness );
+            my $pull  = !$fixer && ( $pulls //= harness_pulls( $minion, $harness ) )->{$repo};
             push @actions,
                 $fixer ? { level => 'warning', job => $fixer, text => "$text A harness fix of it is queued." }
               : $pull  ? { level => 'warning', text => "$text A fix waits for review:", link => { url => $pull, label => pull_label($pull) } }
@@ -462,29 +463,43 @@ sub deps_upgrade ($self) {
     return $self->render( json => { queued => App::Clod::Tasks::pending_job( $minion, 'deps_upgrade' ) // $minion->enqueue('deps_upgrade') } );
 }
 
-=func harness_pull
+=func harness_pulls
 
-C<($minion, $repo, $scan)>, with C<$scan> the result of the last harness scan.
-The URL of the open pull request of a harness fix of C<$repo>: the one that a
+C<($minion, $scan)>, with C<$scan> the result of the last harness scan.  The
+URL of the open pull request of a harness fix of each spoke: the one that a
 L<App::Clod::Tasks/harness_fix> opened after that scan, or else the
-C<fix_pr> that the scan found.  Undef when there is none, which is also the
-case once the scan finds that one that it saw is closed.
+C<fix_pr> that the scan found.  A spoke with neither is not a key, which is
+also the case once the scan finds that one that it saw is closed.  It reads
+the finished harness fixes once for every spoke, newest first.
 
-Returns Str or undef: the URL, or undef when there is none.
+Returns HashRef[Str]: the URL of each spoke that has one.
 
-    my $url = App::Clod::Controller::Dashboard::harness_pull( $minion, 'Owner/Name', $scan );
+    my $url = App::Clod::Controller::Dashboard::harness_pulls( $minion, $scan )->{'Owner/Name'};
 
 =cut
 
-sub harness_pull ( $minion, $repo, $scan ) {
+sub harness_pulls ( $minion, $scan ) {
+    my ( %pull, %settled );
     my $jobs = $minion->jobs( { tasks => ['harness_fix'], states => ['finished'] } );
     while ( my $info = $jobs->next ) {
-        next if ( $info->{notes}{repo} // q{} ) ne $repo;
-        last if ( $info->{finished}    // 0 ) < ( $scan->{checked_at} // 0 );
+        my $repo = $info->{notes}{repo} // next;
+        next if $settled{$repo};
+
+        # The newest fix that finished before the scan, and every older one, is what the scan already judged.
+        if ( ( $info->{finished} // 0 ) < ( $scan->{checked_at} // 0 ) ) {
+            $settled{$repo} = 1;
+            next;
+        }
         my $url = ( ref $info->{result} eq 'HASH' ? $info->{result} : {} )->{pr_url} // next;
-        return $url;
+        $settled{$repo} = 1;
+        $pull{$repo}    = $url;
     }
-    return ( $scan->{repos}{$repo} // {} )->{fix_pr};
+    my $repos = $scan->{repos} // {};
+    for my $repo ( keys %$repos ) {
+        my $seen = ( $repos->{$repo} // {} )->{fix_pr} // next;
+        $pull{$repo} //= $seen;
+    }
+    return \%pull;
 }
 
 =func pull_label

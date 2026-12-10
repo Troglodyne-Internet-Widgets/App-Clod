@@ -61,7 +61,7 @@ return sub {
     my ($path) = @_;
 
     return q{} if $NO_TESTS{$path};
-    return q{} if $path =~ m{\A(?:git-hooks|[.]github|xt)/}sx;
+    return q{} if $path =~ m{\A(?:git-hooks|[.]github|xt|[.]claude/skills)/}sx;
 
     # Read by the tests, never loaded by them.
     return qw{t/App-Clod-Tasks.t t/App-Clod.t}                                                                       if $path =~ m{\Ashare/prompts/}sx;
