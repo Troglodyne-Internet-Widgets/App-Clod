@@ -37,6 +37,7 @@ basename
 Baugh
 Bool
 bugtracker
+CDN
 checksummed
 checksumming
 CHECKSUMS
@@ -241,6 +242,8 @@ stderr
 stdin
 stdout
 Str
+stylesheet
+stylesheets
 Subclasses
 subdir
 subdirectory

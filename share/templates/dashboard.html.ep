@@ -4,8 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Clod</title>
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.8/css/bootstrap.min.css" integrity="sha512-2bBQCjcnw658Lho4nlXJcc6WkV/UxpE/sAokbXPxQNGqmNdQrWqtw26Ns9kFF/yG792pKR1Sx8/Y1Lf1XN4GKA==" crossorigin="anonymous" referrerpolicy="no-referrer">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.13.1/font/bootstrap-icons.min.css" integrity="sha512-t7Few9xlddEmgd3oKZQahkNI4dS6l80+eGEzFQiqtyVYdvcSG2D3Iub77R20BdotfRPA9caaRkg1tyaJiPmO0g==" crossorigin="anonymous" referrerpolicy="no-referrer">
+% my ( $bootstrap_css, $icons_css ) = map { asset($_) } qw{bootstrap_css icons_css};
+  <link rel="stylesheet" href="<%= $bootstrap_css->{url} %>" integrity="<%= $bootstrap_css->{integrity} %>" crossorigin="anonymous" referrerpolicy="no-referrer">
+  <link rel="stylesheet" href="<%= $icons_css->{url} %>" integrity="<%= $icons_css->{integrity} %>" crossorigin="anonymous" referrerpolicy="no-referrer">
   <script>
     if (window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.dataset.bsTheme = 'dark';
   </script>
@@ -182,7 +183,8 @@
     </div>
   </div>
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.8/js/bootstrap.bundle.min.js" integrity="sha512-HvOjJrdwNpDbkGJIG2ZNqDlVqMo77qbs4Me4cah0HoDrfhrbA+8SBlZn1KrvAQw7cILLPFJvdwIgphzQmMm+Pw==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+% my $bootstrap_js = asset('bootstrap_js');
+  <script src="<%= $bootstrap_js->{url} %>" integrity="<%= $bootstrap_js->{integrity} %>" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <script>
     const base = '<%= url_for('/') %>'.replace(/\/$/, '');
     const minion = '<%= url_for('/minion') %>';

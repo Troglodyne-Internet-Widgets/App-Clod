@@ -13,6 +13,7 @@ use Time::HiRes qw{time};
 
 use Dist::Conformance::Check::SystemPackages();
 
+use App::Clod::Assets();
 use App::Clod::Budget();
 use App::Clod::Claude();
 use App::Clod::Outage();
@@ -88,7 +89,8 @@ Upstream tab.  When the last L<App::Clod::Tasks/release_sweep> found
 distributions whose work is not all on CPAN, one item counts them, with a
 C<link> to F<#releases>, the Releases tab, and each spoke whose check failed
 is an item.  So is each spoke whose count failed in the last
-L<App::Clod::Tasks/loc_sweep>.
+L<App::Clod::Tasks/loc_sweep>.  So is a copy of Bootstrap that lacks a file, as
+L<App::Clod::Assets/missing> finds it, while the pages load it from the CDN.
 A failed job that somebody ignored is not an item.
 
 Returns ArrayRef[HashRef], the items.
@@ -175,6 +177,9 @@ sub action_items ( $self, $budget, $outages = [] ) {
 
     my $loc = App::Clod::Tasks::last_result( $minion, 'loc_sweep' ) // {};
     push @actions, { level => 'warning', text => "The line count of $_ failed, so the Code tab keeps what the sweep before counted for it: $loc->{errors}{$_}" } for sort keys %{ $loc->{errors} // {} };
+
+    my @assets = App::Clod::Assets::missing( $self->clod_config->{assets} );
+    push @actions, { level => 'warning', text => 'The pages load Bootstrap from its CDN, because the bot lacks its own copy of ' . listed(@assets) . '. Run clod deps install as the account of the bot.' } if @assets;
 
     push @actions, { level => 'warning', text => 'Claude work is paused until the quota resets' . ( $budget->{paused_until} ? q{ at } . gmtime( $budget->{paused_until} ) . ' UTC' : q{} ) . q{.} } if $budget->{paused};
 
