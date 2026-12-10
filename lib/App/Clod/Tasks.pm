@@ -26,6 +26,7 @@ use App::Clod::Deps();
 use App::Clod::Evidence();
 use App::Clod::GitHub();
 use App::Clod::Harness();
+use App::Clod::Jobs();
 use App::Clod::Loccount();
 use App::Clod::MetaCPAN();
 use App::Clod::Outage();
@@ -344,7 +345,7 @@ task finished.  Each task that this module schedules finishes with a hash.
 =cut
 
 sub last_result ( $minion, $task ) {
-    my $info = $minion->jobs( { tasks => [$task], states => ['finished'] } )->next;
+    my $info = App::Clod::Jobs::list( $minion, { tasks => [$task], states => ['finished'], limit => 1 } )->[0];
     return $info ? $info->{result} : undef;
 }
 
@@ -4185,7 +4186,7 @@ sub recheck ($job) {
 
 sub after_restart ( $job, $task ) {
     my $minion = $job->minion;
-    return if $minion->jobs( { tasks => [$task], states => ['inactive'] } )->total;
+    return if App::Clod::Jobs::count( $minion, { tasks => [$task], states => ['inactive'] } );
     $minion->enqueue( $task => [] => { delay => $RECHECK_DELAY } );
     return;
 }
@@ -4394,8 +4395,7 @@ Returns Int or undef: the id, or undef.
 =cut
 
 sub pending_job ( $minion, $task, $repo = undef, $note = 'repo' ) {
-    my $jobs = $minion->jobs( { tasks => [$task], states => [qw{inactive active}] } );
-    while ( my $info = $jobs->next ) {
+    for my $info ( @{ App::Clod::Jobs::list( $minion, { tasks => [$task], states => [qw{inactive active}] } ) } ) {
         return $info->{id} if !defined $repo || ( $info->{notes}{$note} // q{} ) eq $repo;
     }
     return;

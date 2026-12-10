@@ -8,6 +8,8 @@ use re '/aasx';
 
 use Time::HiRes qw{time};
 
+use App::Clod::Jobs ();
+
 our $LOCK = 'budget-pause';
 
 my $HOUR = 3600;
@@ -64,12 +66,9 @@ C<five_hour> and C<seven_day> when a recent run reported them.
 
 sub summary ( $minion, $now = time ) {
     my %summary = ( cost_5h => 0, cost_24h => 0, cost_7d => 0, runs_7d => 0, paused => paused($minion) ? 1 : 0 );
-    my $jobs    = $minion->jobs( { tasks => \@CLAUDE_TASKS, states => [qw{finished failed}] } );
-    while ( my $info = $jobs->next ) {
-        my $at = $info->{finished} // next;
-
-        # Ids follow the enqueue, not the finish, so a long job can come after a newer one.
-        next if $at < $now - $WEEK;
+    my $jobs    = App::Clod::Jobs::list( $minion, { tasks => \@CLAUDE_TASKS, states => [qw{finished failed}], finished_after => $now - $WEEK } );
+    for my $info (@$jobs) {
+        my $at     = $info->{finished} // next;
         my $result = ref $info->{result} eq 'HASH' ? $info->{result} : next;
         my $cost   = $result->{cost} // 0;
         $summary{runs_7d}++ if exists $result->{cost};

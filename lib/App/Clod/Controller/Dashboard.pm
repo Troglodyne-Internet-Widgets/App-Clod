@@ -16,6 +16,7 @@ use Dist::Conformance::Check::SystemPackages();
 use App::Clod::Assets();
 use App::Clod::Budget();
 use App::Clod::Claude();
+use App::Clod::Jobs();
 use App::Clod::Outage();
 use App::Clod::Tasks();
 
@@ -62,7 +63,7 @@ sub overview ($self) {
     my $budget = App::Clod::Budget::summary($minion);
     my %counts;
     for my $state (qw{inactive active failed}) {
-        $counts{$state} = $minion->jobs( { tasks => \@ITEM_TASKS, states => [$state] } )->total;
+        $counts{$state} = App::Clod::Jobs::count( $minion, { tasks => \@ITEM_TASKS, states => [$state] } );
     }
     my $outages = App::Clod::Outage::summary($minion);
     return $self->render( json => { stats => $minion->stats, items => \%counts, budget => $budget, outages => $outages, running => $self->running, activity => App::Clod::Tasks::last_result( $minion, 'activity_sweep' ), actions => $self->action_items( $budget, $outages ) } );
@@ -186,9 +187,8 @@ sub action_items ( $self, $budget, $outages = [] ) {
     push @actions, $self->self_items( $minion, App::Clod::Tasks::last_result( $minion, 'self_check' ) );
     push @actions, waiting_items($minion);
 
-    my $failed = $minion->jobs( { states => ['failed'] } );
-    my $shown  = 0;
-    while ( my $info = $failed->next ) {
+    my $shown = 0;
+    for my $info ( @{ App::Clod::Jobs::list( $minion, { states => ['failed'] } ) } ) {
         next if $info->{notes}{ignored};
         last if ++$shown > 10;
         my $error = ref $info->{result} eq 'HASH' ? $info->{result}{error} : $info->{result};
@@ -381,9 +381,8 @@ Returns HashRef, each item, as a list.
 my %PENDING = map { $_ => 1 } qw{inactive active};
 
 sub waiting_items ($minion) {
-    my $jobs = $minion->jobs( { tasks => [qw{spoke_fix spoke_address}], states => ['finished'] } );
     my ( %seen, @items );
-    while ( my $info = $jobs->next ) {
+    for my $info ( @{ App::Clod::Jobs::list( $minion, { tasks => [qw{spoke_fix spoke_address}], states => ['finished'] } ) } ) {
         my $result = ref $info->{result} eq 'HASH' ? $info->{result} : next;
         my $url    = $result->{pr_url} // next;
         next if $seen{$url}++ || !$result->{needs_packages} || $info->{notes}{ignored};
@@ -450,8 +449,7 @@ Returns HashRef[Str]: the URL of each spoke that has one.
 
 sub harness_pulls ( $minion, $scan ) {
     my ( %pull, %settled );
-    my $jobs = $minion->jobs( { tasks => ['harness_fix'], states => ['finished'] } );
-    while ( my $info = $jobs->next ) {
+    for my $info ( @{ App::Clod::Jobs::list( $minion, { tasks => ['harness_fix'], states => ['finished'] } ) } ) {
         my $repo = $info->{notes}{repo} // next;
         next if $settled{$repo};
 
