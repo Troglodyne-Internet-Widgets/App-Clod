@@ -204,8 +204,22 @@
       return [`${window.percent}%`, window.resets_at ? `resets ${when(window.resets_at)}` : ''];
     }
 
+    // A request from a script gets a 401 and no redirect when the session ends, so the page reloads itself and the server sends it to the login.
+    function relogin(res) {
+      if (res.status !== 401) return false;
+      location.reload();
+      return true;
+    }
+
+    async function api(name) {
+      const res = await fetch(`${base}/api/${name}`);
+      if (relogin(res)) throw new Error('the session ended');
+      if (!res.ok) throw new Error(`/api/${name} answered ${res.status}`);
+      return res.json();
+    }
+
     async function overview() {
-      const d = await (await fetch(`${base}/api/overview`)).json();
+      const d = await api('overview');
       const b = d.budget, five = meter(b.five_hour), seven = meter(b.seven_day);
       const a = d.activity;
       const opened = a ? `↑ ${a.opened_7d} ${a.opened_7d === 1 ? 'issue' : 'issues'} in last 7 days` : 'no sweep yet';
@@ -297,6 +311,7 @@
       const res = await fetch(`${base}/act/${button.dataset.act}`, {
         method: 'POST', headers: { 'X-Clod-Action': 'yes', 'Content-Type': 'application/json' }, body: button.dataset.body,
       });
+      if (relogin(res)) return;
       if (!res.ok) {
         button.textContent = (await res.json().catch(() => ({}))).error || `failed: ${res.status}`;
         return;
@@ -305,7 +320,7 @@
     }
 
     async function work() {
-      const d = await (await fetch(`${base}/api/work`)).json();
+      const d = await api('work');
       document.getElementById('items').innerHTML = d.items.map(i => `<tr>
         <td>${jobLink(i.id)}<div class="small text-body-secondary">${esc(when(i.created))}</div></td>
         <td>${i.url ? `<a href="${esc(i.url)}">${esc(i.origin)}</a>` : ''}<div class="small summary text-truncate">${esc(i.title)}</div></td>
@@ -327,7 +342,7 @@
     }
 
     async function harness() {
-      const d = await (await fetch(`${base}/api/harness`)).json();
+      const d = await api('harness');
       const m = d.marketplace;
       document.getElementById('marketplace').innerHTML = m
         ? `${statusBadge[m.status] || ''} <strong>${esc(m.plugin)}</strong> marketplace pin: ${esc(m.detail)}. <span class="text-body-secondary small">Scanned ${esc(when(d.checked_at))}.</span>`
@@ -351,7 +366,7 @@
     const ciBadge = { SUCCESS: badge('success', 'success'), FAILURE: badge('failure', 'danger'), ERROR: badge('error', 'danger'), PENDING: badge('pending', 'warning'), EXPECTED: badge('expected', 'warning') };
 
     async function upstream() {
-      const d = await (await fetch(`${base}/api/upstream`)).json();
+      const d = await api('upstream');
       document.getElementById('upstream-checked').textContent = d.checked_at ? `as of ${when(d.checked_at)}` : 'no sweep yet';
       document.getElementById('upstream-errors').innerHTML = Object.entries(d.errors || {}).map(([login, e]) =>
         `<li class="list-group-item list-group-item-danger small">The search of ${esc(login)} failed, so the list keeps what the sweep before found for them: ${esc(e)}</li>`).join('');
@@ -375,7 +390,7 @@
     };
 
     async function releases() {
-      const d = await (await fetch(`${base}/api/releases`)).json();
+      const d = await api('releases');
       document.getElementById('releases-checked').textContent = d.checked_at ? `as of ${when(d.checked_at)}, of ${d.checked} distribution(s)` : 'no sweep yet';
       document.getElementById('releases-errors').innerHTML = Object.entries(d.errors || {}).map(([repo, e]) =>
         `<li class="list-group-item list-group-item-danger small">The check of ${esc(repo)} failed, so the list keeps what the sweep before found for it: ${esc(e)}</li>`).join('');
@@ -432,7 +447,7 @@
     }
 
     async function loc() {
-      const d = await (await fetch(`${base}/api/loc`)).json();
+      const d = await api('loc');
       const repos = Object.entries(d.repos || {}).sort(([, a], [, b]) => b.sloc - a.sloc);
       const history = d.history || {};
       const total = locTotals(history);
