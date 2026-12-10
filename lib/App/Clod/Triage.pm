@@ -68,7 +68,7 @@ sub schema ( $spokes, %allow ) {
         type       => 'object',
         required   => [qw{org name description asked_by quote}],
         properties => {
-            org         => { type => 'string', enum      => [@orgs] },
+            org         => { type => 'string', @orgs ? ( enum => [@orgs] ) : () },
             name        => { type => 'string', pattern   => "$name_re" },
             description => { type => 'string', minLength => 1, maxLength => 350 },
             module      => { type => 'string', pattern   => "$module_re" },
