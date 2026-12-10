@@ -7,8 +7,6 @@ use warnings FATAL => 'all';
 use re '/aasx';
 use Mojo::Base 'Mojolicious::Command', -signatures;
 
-use Mojo::UserAgent ();
-
 use App::Clod::Assets ();
 use App::Clod::Deps   ();
 use App::Clod::Tasks  ();
@@ -31,9 +29,8 @@ C<local_lib> and C<agent_lib>, each that F<clod.conf> names.  C<install> puts
 the modules of the checkout into the first and the
 L<App::Clod::Tasks/agent_tools> and the programs of
 L<App::Clod::Deps/install_programs> into the second.  Then it downloads the
-files of Bootstrap into C<assets>, as L<App::Clod::Assets/fetch> does, with
-the C<http_timeout> of F<clod.conf>, and prints the path of each file that it
-downloaded.  It does that last, so that a CDN that does not
+files of Bootstrap, as L<App::Clod::Assets/install> does, and prints the
+path of each file that it downloaded.  It does that last, so that a CDN that does not
 answer leaves the modules installed.  C<outdated> and C<upgrade> die when
 F<clod.conf> names neither lib.  C<install> dies when it installs into
 C<local_lib> from no checkout, and as L<App::Clod::Assets/fetch> dies.
@@ -54,7 +51,7 @@ sub run ( $self, $what = q{} ) {
             App::Clod::Deps::install( $config->{agent_lib}, App::Clod::Tasks::agent_tools($config) );
             App::Clod::Deps::install_programs( $config->{agent_lib} );
         }
-        my @fetched = App::Clod::Assets::fetch( $config->{assets}, Mojo::UserAgent->new( request_timeout => $config->{http_timeout} ) );
+        my @fetched = App::Clod::Assets::install($config);
         print {*STDOUT} map { "downloaded $_\n" } @fetched or die "Cannot print: $!\n";
         return;
     }

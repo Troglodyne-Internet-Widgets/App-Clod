@@ -2221,6 +2221,26 @@ subtest 'self_check and self_update' => sub {
     my $checks = $minion->jobs( { tasks => ['self_check'], states => ['inactive'] } );
     is( $checks->total, 1, 'each action queues a new check, so its action item does not wait half an hour, and no second while one waits' );
     ok( $checks->next->{delayed} >= time + $App::Clod::Tasks::RECHECK_DELAY - 5, 'which waits, so that it does not start in the worker that the action restarts' );
+    my $fetches = $minion->jobs( { tasks => ['assets_fetch'], states => ['inactive'] } );
+    is( $fetches->total, 1, 'an update queues one download of the files of the pages, and no second while one waits' );
+    ok( $fetches->next->{delayed} >= time + $App::Clod::Tasks::RECHECK_DELAY - 5, 'which waits for the restart, so that the new commit says which files' );
+    $minion->reset( { all => 1 } );
+};
+
+subtest assets_fetch => sub {
+    my $assets = Test::MockModule->new('App::Clod::Assets');
+    my @asked;
+    $assets->redefine( fetch => sub ( $dir, $ua ) { push @asked, [ $dir, $ua->request_timeout ]; return ('bootstrap/5.3.8/css/bootstrap.min.css') } );
+    my $config = $app->clod_config;
+    my %was    = map { $_ => $config->{$_} } qw{assets http_timeout};
+    @$config{qw{assets http_timeout}} = ( '/bogus/assets', 17 );
+    my $fetched = run_job('assets_fetch');
+    is( [ @$fetched{qw{state result}} ], [ 'finished', { downloaded => ['bootstrap/5.3.8/css/bootstrap.min.css'] } ], 'it downloads the files of the pages, and says which' );
+    is( \@asked,                         [ [ '/bogus/assets', 17 ] ],                                                 'into assets, with the http_timeout of clod.conf' );
+
+    $assets->redefine( fetch => sub ( $dir, $ua ) { die "GET bogus: 503 Service Unavailable\n" } );
+    like( run_job('assets_fetch'), { state => 'failed', result => qr/\AGET\ bogus:\ 503/ }, 'a download that fails fails the job, which the dashboard then lists' );
+    @$config{ keys %was } = values %was;
     $minion->reset( { all => 1 } );
 };
 
