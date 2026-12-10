@@ -20,6 +20,9 @@ our @DZIL     = ('dzil');
 our @CPM      = ('cpm');
 our @OUTDATED = ('cpan-outdated');
 
+# The cpm resolver of the second try of install, which share/agent-bin/clod-cpm repeats.
+our $BACKPAN = 'metadb,https://cpanmetadb.plackperl.org/v1.0/,https://backpan.perl.org/';
+
 # The tools of the agent that every spoke needs, beside the policies of the
 # critic profiles of the standards.  App::Clod::Config lets a run use them.
 our @TOOLS = qw{Perl::Critic Perl::Tidy Devel::NYTProf Dist::Zilla::App::Command::podchecker};
@@ -114,8 +117,12 @@ installs with C<umask 0027>, so the group of the lib may read what it installs
 and not change it.  A
 module can carry a version range in the syntax of cpm, such as C<Foo~1.2>.
 
+When cpm cannot fetch a distribution, it runs cpm again, with the tarballs from
+BackPAN.  The index can name a release for hours before the mirrors have it.
+
 Returns nothing.  It does nothing when C<@modules> is empty.  Dies with the
-error of L</run> when cpm fails.  It puts the umask back first.
+error of L</run> when cpm fails, and the error of the second cpm when that one
+fails too.  It puts the umask back first.
 
     App::Clod::Deps::install( $lib, 'Mojolicious', 'Minion~10.0' );
 
@@ -123,8 +130,10 @@ error of L</run> when cpm fails.  It puts the umask back first.
 
 sub install ( $lib, @modules ) {
     return if !@modules;
+    my @cpm   = ( @CPM, qw{install --without-test -L}, "$lib" );
     my $umask = umask oct '0027';
-    my $ok    = eval { run( {}, @CPM, qw{install --without-test -L}, "$lib", @modules ); 1 };
+    my $ok    = eval { run( {}, @cpm, @modules ); 1 };
+    $ok = eval { run( {}, @cpm, '--resolver', $BACKPAN, @modules ); 1 } if !$ok && $@ =~ m{\bFAIL\ fetch\ };
     umask $umask;
     die $@ if !$ok;
     return;
