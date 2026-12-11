@@ -15,6 +15,9 @@
     .harness td, .harness th { white-space: nowrap; }
     .harness td.cell { text-align: center; }
     .summary { max-width: 40rem; }
+    /* The title under an origin is cut to one line, so its cap is the width
+       that it asks of its column. */
+    .headline { max-width: 20rem; }
     /* A button of an action item in the color of the text of its item, which
        its level sets, so it reads in both themes. */
     .act { color: inherit; border-color: currentColor; background-color: transparent; }
@@ -23,7 +26,7 @@
 </head>
 <body class="bg-body-tertiary">
   <nav class="navbar bg-body border-bottom mb-3">
-    <div class="container-xl">
+    <div class="container-fluid">
       <span class="navbar-brand"><i class="bi bi-diagram-3"></i> Clod <small class="text-body-secondary fs-6"><%= $bot %></small></span>
       <span class="d-flex gap-3 align-items-center">
         <small class="text-body-secondary" id="updated"></small>
@@ -42,7 +45,7 @@
     </div>
   </nav>
 
-  <main class="container-xl">
+  <main class="container-fluid">
     <ul class="nav nav-tabs mb-3" role="tablist">
       <li class="nav-item"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#overview" type="button">Overview</button></li>
       <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#work" type="button">Work</button></li>
@@ -325,7 +328,7 @@
       const d = await api('work');
       document.getElementById('items').innerHTML = d.items.map(i => `<tr>
         <td>${jobLink(i.id)}<div class="small text-body-secondary">${esc(when(i.created))}</div></td>
-        <td>${i.url ? `<a href="${esc(i.url)}">${esc(i.origin)}</a>` : ''}<div class="small summary text-truncate">${esc(i.title)}</div></td>
+        <td>${i.url ? `<a href="${esc(i.url)}">${esc(i.origin)}</a>` : ''}<div class="small headline text-truncate">${esc(i.title)}</div></td>
         <td>${esc(i.kind)}</td>
         <td>${badge(i.state, stateColor[i.state] || 'secondary')}</td>
         <td>${i.scope ? badge(i.scope, 'info') : ''}<div class="small summary text-body-secondary">${esc(i.reason)}</div></td>

@@ -450,6 +450,8 @@ subtest work => sub {
     is( scalar @{ $work->{items} }, 100, 'the table still shows the newest 100 items' );
     ok( !( grep { $_->{task} eq 'triage' } @{ $work->{items} } ), 'and the triage of #5 is not among them' );
     is( [ map { $_->{has_job} } @{ $work->{assigned} } ], [ 1, 0 ], 'but the assigned issue whose job is older than those still shows that it has one' );
+
+    $t->get_ok('/')->status_is(200)->element_exists( 'main.container-fluid section#work table #items', 'the table of the items is in a container as wide as the window' );
 };
 
 subtest 'the link to grafana' => sub {
