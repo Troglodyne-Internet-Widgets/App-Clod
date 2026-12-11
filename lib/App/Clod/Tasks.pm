@@ -412,7 +412,7 @@ sub system_text ( $config, $task ) {
 C<($config, @programs)>.  What a run that changes a spoke is told about a
 system package that the host lacks: F<share/prompts/system-packages.md>.
 With C<@programs>, from L</declared_programs>, it also names the programs
-that the run may run, as F<share/prompts/package-programs.md> says.  Empty
+that the run may run, as L</programs_prompt> does.  Empty
 without C<system_packages>, because then the hub installs nothing.
 
 Returns Str, the text for the prompt, or the empty string without
@@ -424,7 +424,23 @@ C<system_packages>.
 
 sub packages_prompt ( $config, @programs ) {
     return q{} if !$config->{system_packages};
-    return prompt( 'system-packages', programs => @programs ? prompt( 'package-programs', programs => join q{, }, map { "`$_`" } @programs ) : q{} );
+    return prompt( 'system-packages', programs => programs_prompt(@programs) );
+}
+
+=func programs_prompt
+
+C<(@programs)>.  What a run is told about the programs of L</declared_programs>
+that it may run: F<share/prompts/package-programs.md>.
+
+Returns Str, the text for the prompt, or the empty string without
+C<@programs>.
+
+    my $text = App::Clod::Tasks::programs_prompt('ffmpeg');
+
+=cut
+
+sub programs_prompt (@programs) {
+    return @programs ? prompt( 'package-programs', programs => join q{, }, map { "`$_`" } @programs ) : q{};
 }
 
 =func change_tools
@@ -442,6 +458,24 @@ Returns ArrayRef[Str], the rules of the tools, in that order.
 
 sub change_tools ( $config, $rules, @programs ) {
     return [ @{ claude($config)->allowed_tools }, @$rules, map { "Bash($_:*)" } @programs ];
+}
+
+=func test_tools
+
+C<($config, \@rules, @programs)>.  The tools of a run that reads a branch and
+runs its tests, but changes nothing: C<read_tools> and C<test_tools> of the
+C<claude> configuration, then the rules and the programs, as
+L</change_tools> adds them.  It has no C<extra_tools>, which are for the runs
+that change a repository.
+
+Returns ArrayRef of Str, the tools.
+
+    my $tools = App::Clod::Tasks::test_tools( $config, [ declared_rules( $job, $gh, $checkouts ) ], @programs );
+
+=cut
+
+sub test_tools ( $config, $rules, @programs ) {
+    return [ @{ $config->{claude}{read_tools} }, @{ $config->{claude}{test_tools} }, @$rules, map { "Bash($_:*)" } @programs ];
 }
 
 =func retry_after
@@ -2263,7 +2297,11 @@ our %REVIEW_SCHEMA = (
 
 =func spoke_review
 
-Reviews the pull request head with read-only tools and posts one review.
+Reviews the pull request head and posts one review.  When the head is a
+branch of the spoke itself, as L</pushable_pull> says, the run gets
+L</test_tools>, so it can run the tests of the change.  A head in a fork is
+code from outside the spoke, so that run gets C<read_tools> alone, and only
+reads it.
 
 Returns Bool, what C<finish> or C<fail> of L<Minion::Job> returns: true when Minion stored the new state of the job.  Returns nothing when the job retries instead, because claude was out of quota or another job held the lock.
 
@@ -2278,19 +2316,23 @@ sub spoke_review ( $job, $config, $args ) {
     my $pull    = $gh->pull( $repo, $item->{number} );
     my @related = map { local ($_) = $_; spoke( $config, $_ )->reference->to_string } @{ $args->{related} // [] };
     my $related = @{ $args->{related} // [] } ? "Triage says the change also concerns these spokes, checked out at their default branch: @{ $args->{related} }." : q{};
+    my $tests   = pushable_pull( $pull, $repo );
 
     return in_worktree(
         $job, $config, $repo,
         { pull => $item->{number}, agent => 1 },
         sub ( $, $tree, $tools ) {
-            my $outcome = run_claude(
+            my @programs = $tests ? declared_programs( $job, $config, $tree )                                                                              : ();
+            my $run      = $tests ? prompt( 'review-tests', base => $pull->{base}{ref}, dir => $tools->{scratch}, programs => programs_prompt(@programs) ) : prompt('review-fork');
+            my $outcome  = run_claude(
                 $job, $config,
                 dir             => $tree,
-                prompt          => prompt( review => origin => origin_url( $config, $item ), base => $pull->{base}{ref}, instructions => $args->{instructions}, related => $related, tools => $tools->{note}, context => context( $config, $gh, $item ) ),
-                tools           => $config->{claude}{read_tools},
+                prompt          => prompt( review => origin => origin_url( $config, $item ), base => $pull->{base}{ref}, run => $run, instructions => $args->{instructions}, related => $related, tools => $tools->{note}, context => context( $config, $gh, $item ) ),
+                tools           => $tests ? test_tools( $config, [ declared_rules( $job, $gh, $tools->{checkouts} ) ], @programs ) : $config->{claude}{read_tools},
                 permission_mode => 'default',
-                add_dirs        => [ @related, @{ $tools->{add_dirs} } ],
-                schema          => \%REVIEW_SCHEMA,
+                add_dirs        => [ @related, ( $tests ? $tools->{scratch} : () ), @{ $tools->{add_dirs} } ],
+                ( $tests ? ( tmpdir => $tools->{scratch} ) : () ),
+                schema => \%REVIEW_SCHEMA,
             ) // return;
             my %usage  = usage_of($outcome);
             my $answer = $outcome->{structured};

@@ -1387,7 +1387,21 @@ subtest 'tool spokes and the spoke prompt' => sub {
     my $read   = record_of($record_file);
     is( $read->{flags}{'--append-system-prompt'}, ["$commands\n\nTest on a guest."],                                                   'a review is told the spoke prompt, and not the system prompt of another task' );
     is( $read->{flags}{'--add-dir'},              [ $tmp->child( 'workspace', 'work', $review->{id}, 'Test-Org', 'two' )->to_string ], 'and gets a tool worktree too' );
-    unlike( $read->{flags}{'--allowedTools'}[0], qr/provision/, 'but not the extra tools, because it only reads' );
+    unlike( $read->{flags}{'--allowedTools'}[0], qr/provision/,    'but not the extra tools, because it only reads' );
+    unlike( $read->{flags}{'--allowedTools'}[0], qr/Bash\(prove:/, 'nor the tests, because the head of this pull request is in no branch of the spoke' );
+    like( $read->{prompt}, qr/comes\ from\ a\ fork/, 'and it is told to review by reading' );
+
+    $state{pull}              = { head => { sha => 'abc', ref => 'feature', repo => { full_name => 'Test-Org/one' } }, base => { ref => 'main' } };
+    $fake{FAKE_CLAUDE_RECORD} = $record_file;
+    my $tested  = run_job( spoke_review => { item => { %item, kind => 'review', is_pr => 1, number => 9 }, repo => 'Test-Org/one', instructions => 'x' } );
+    my $ran     = record_of($record_file);
+    my @allowed = split m{,}, $ran->{flags}{'--allowedTools'}[0];
+    is( $tested->{state}, 'finished', 'a review of a branch of the spoke finishes' )      or diag Mojo::Util::dumper $tested->{result};
+    ok( ( List::Util::any { $_ eq 'Bash(prove:*)' } @allowed ), 'and may run its tests' ) or diag "@allowed";
+    is( [ grep { m{\A(?:Edit|Write)\z|provision} } @allowed ], [], 'but may not change a file, nor run the extra tools' );
+    like( $ran->{prompt}, qr{git\ worktree\ add\ --detach\ \S+/base\ origin/main}, 'and is told how to run a new test against the base' );
+    is( $ran->{flags}{'--add-dir'}, [ match $SCRATCH_RE, $tmp->child( 'workspace', 'work', $tested->{id}, 'Test-Org', 'two' )->to_string ], 'and gets a scratch directory to write in' );
+    delete $state{pull};
 
     answer( { scope => 'single', reason => 'r', repos => [ { repo => 'Test-Org/one', order => 1, instructions => 'x' } ] } );
     $fake{FAKE_CLAUDE_RECORD} = $record_file;
