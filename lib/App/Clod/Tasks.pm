@@ -775,7 +775,7 @@ sub inbox_thread ( $job, $config, $gh, $thread ) {
         $gh->mark_read( $thread->{id} );
         return "nothing on $origin waits for an answer";
     }
-    $gh->react( $repo, $number, 'eyes' );
+    $gh->react( $repo, $number, 'eyes', $subject->{latest_comment_url} );
     my $task = $kind eq 'reply' ? 'reply' : $kind eq 'address_review' ? 'sort_review' : 'triage';
     my $id   = $minion->enqueue( $task => [ \%item ], { notes => { origin => $origin, kind => $kind } } );
     $gh->mark_read( $thread->{id} );

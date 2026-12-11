@@ -371,16 +371,22 @@ sub reviews ( $self, $repo, $number ) { return $self->paginate("/repos/$repo/pul
 
 =method react
 
-C<($repo, $number, $content)>.  Adds a reaction, C<eyes> by default.
+C<($repo, $number, $content, $comment_url)>.  Adds a reaction, C<eyes> by
+default, to the issue or pull request C<$number>.  If C<$comment_url>, the
+C<latest_comment_url> of a notification, names a comment or a line comment, the
+reaction goes on that comment instead.  It goes under L</api>, so only the
+C</repos/...> part of C<$comment_url> counts.
 
 Returns HashRef, the reaction.
 
     $gh->react( $repo, 12, '+1' );
+    $gh->react( $repo, 12, 'eyes', $subject->{latest_comment_url} );
 
 =cut
 
-sub react ( $self, $repo, $number, $content = 'eyes' ) {
-    return $self->post( "/repos/$repo/issues/$number/reactions", { content => $content } );
+sub react ( $self, $repo, $number, $content = 'eyes', $comment_url = undef ) {
+    my ($comment) = ( $comment_url // q{} ) =~ m{(/repos/[^/]+/[^/]+/(?:issues|pulls)/comments/\d+)\z};
+    return $self->post( ( $comment // "/repos/$repo/issues/$number" ) . '/reactions', { content => $content } );
 }
 
 =method comment
