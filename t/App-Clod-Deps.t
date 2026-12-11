@@ -67,6 +67,32 @@ subtest install => sub {
     is( logged('cpm'), [], 'and no module runs no cpm' );
 };
 
+# A cpm that logs its arguments, and fails as cpm does with $failure, unless it
+# was given a resolver.
+sub cpm_failing ($failure) {
+    my $bin = $tmp->child('cpm-failing');
+    $bin->spew(<<~"SH")->chmod( oct '0755' );
+        #!/bin/sh
+        echo "\$*" >> '$tmp/cpm.log'
+        case " \$* " in *" --resolver "*) exit 0 ;; esac
+        echo 'FAIL $failure Foo-1.0' >&2
+        exit 1
+        SH
+    return "$bin";
+}
+
+subtest 'install from BackPAN' => sub {
+    local @App::Clod::Deps::CPM = cpm_failing('fetch');
+    App::Clod::Deps::install( '/bogus/lib', 'Foo~1.0' );
+    my $cpm = logged('cpm');
+    is( scalar @$cpm, 2,                                                                                   'a distribution that the mirror does not have yet runs cpm again' );
+    is( $cpm->[1],    "install --without-test -L /bogus/lib --resolver $App::Clod::Deps::BACKPAN Foo~1.0", 'which fetches it from BackPAN, with the version of the index' );
+
+    local @App::Clod::Deps::CPM = cpm_failing('install');
+    like( dies { App::Clod::Deps::install( '/bogus/lib', 'Foo~1.0' ) }, qr{FAIL\ install\ Foo-1[.]0}, 'a distribution that fails to build dies' );
+    is( scalar @{ logged('cpm') }, 1, 'with one cpm, because BackPAN has the same distribution' );
+};
+
 # A stand-in for dzil that answers authordeps and listdeps each with its own
 # text, and logs the PERL5LIB that it ran with after its arguments.
 sub fake_dzil ( $authordeps, $listdeps ) {
@@ -169,6 +195,12 @@ subtest install_programs => sub {
     my @env = ( qw{/usr/bin/env -u CLOD_OWN_LIB}, "PATH=$fake:$ENV{PATH}" );
     IPC::Run::run( [ @env, "CLOD_OWN_LIB=$own", "$cpm", 'Test::Module' ], \undef, \my $out, \my $err );
     is( [ $out, -d $own ], [ "install --without-test -L $own Test::Module ", 1 ], 'which makes the own lib, and installs into it' ) or diag $err;
+
+    # A cpm that fails unless it was given a resolver.
+    $fake->child('cpm')->spew(qq{#!/bin/sh\nprintf '%s ' "\$@"\ncase " \$* " in *" --resolver "*) exit 0 ;; esac\nexit 1\n});
+    my ( $again, $again_err );
+    ok( IPC::Run::run( [ @env, "CLOD_OWN_LIB=$own", "$cpm", 'Test::Module' ], \undef, \$again, \$again_err ), 'a cpm that fails runs again, and succeeds' ) or diag $again_err;
+    is( $again, "install --without-test -L $own Test::Module install --without-test -L $own --resolver $App::Clod::Deps::BACKPAN Test::Module ", 'with the tarballs from BackPAN, as install does' );
     ok( !IPC::Run::run( [ @env, "$cpm", 'Test::Module' ], \undef, \my $none, \my $why ), 'and refuses with no own lib to install into' );
     like( $why, qr/names\ no\ own\ lib/, 'and says so' );
 };

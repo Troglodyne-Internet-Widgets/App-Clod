@@ -2,7 +2,15 @@
 # Installs CPAN modules into the own lib of the agent, which comes after the
 # agent lib on PERL5LIB.  One install at a time, because every worker shares
 # the lib.  App::Clod::Deps puts this in the bin of the agent lib.
+#
+# When cpm fails, it runs once more with the tarballs from BackPAN, which has
+# a release before the mirrors do.  App::Clod::Deps::install says why.
 set -eu
 lib="${CLOD_OWN_LIB:?names no own lib of the agent}"
 mkdir -p "$lib"
-exec flock "$lib.lock" cpm install --without-test -L "$lib" "$@"
+backpan='metadb,https://cpanmetadb.plackperl.org/v1.0/,https://backpan.perl.org/'
+exec flock "$lib.lock" sh -c '
+    lib="$1" backpan="$2"
+    shift 2
+    cpm install --without-test -L "$lib" "$@" || cpm install --without-test -L "$lib" --resolver "$backpan" "$@"
+' clod-cpm "$lib" "$backpan" "$@"
