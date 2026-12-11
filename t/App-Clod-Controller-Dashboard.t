@@ -259,6 +259,15 @@ subtest 'an update of the bot' => sub {
     like( $rechecked, { job => $check, text => qr/A\ new\ check\ is\ queued\.\z/ }, 'after the update, the item names the check that it queued' );
     ok( !$rechecked->{buttons}, 'and has no button, because the check will say whether the update worked' );
     is( actions_naming($check), [$rechecked], 'and no other item names the check' );
+
+    $minion->job($check)->retry( { delay => 0 } );
+    my $worker = $minion->worker->register;
+    my $taken  = $worker->dequeue( 0, { id => $check } );
+    is( $taken && $taken->id, $check, 'the check starts' );
+    $t->get_ok('/api/overview')->status_is(200);
+    like( action_about(qr/out\ of\ date/), { job => $check, text => qr/A\ new\ check\ is\ running\.\z/ }, 'and while it runs, the item says that it runs, not that it is queued' );
+    $taken->finish;
+    $worker->unregister;
     $minion->job($check)->remove;
 
     job( self_check => { checked_at => time, running => $running, checkout => { head => 'e' x 40, upstream => 'e' x 40, behind => 0, ahead => 0 }, plugins => [] } );

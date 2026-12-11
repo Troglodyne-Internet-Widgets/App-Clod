@@ -314,10 +314,10 @@ sub needed (@needs) {
 
 C<($minion, $task, $text, \%button, $repo)>.  A warning with C<$text>, and the
 button, a C<{label, act}>, unless a job of C<$task> waits or runs, of C<$repo>
-when it is given, as L<App::Clod::Tasks/pending_job> finds it.  Then it names that job, and has
-no button.  The same goes for a L<App::Clod::Tasks/self_check>,
-which the job queues when it finishes, because C<$text> comes from the check
-before it.
+when it is given, as L<App::Clod::Tasks/pending_info> finds it.  Then it names that job, says
+whether it is queued or running, and has no button.  The same goes for a
+L<App::Clod::Tasks/self_check>, which the job queues when it finishes, because
+C<$text> comes from the check before it.
 
 Returns HashRef, the item.
 
@@ -326,11 +326,12 @@ Returns HashRef, the item.
 =cut
 
 sub button_item ( $minion, $task, $text, $button, $repo = undef ) {
-    if ( my $pending = App::Clod::Tasks::pending_job( $minion, $task, $repo ) ) {
-        return { level => 'warning', job => $pending, text => "$text It is queued." };
+    my sub doing ($info) { return $info->{state} eq 'active' ? 'running' : 'queued' }
+    if ( my $pending = App::Clod::Tasks::pending_info( $minion, $task, $repo ) ) {
+        return { level => 'warning', job => $pending->{id}, text => "$text It is " . doing($pending) . q{.} };
     }
-    if ( my $check = App::Clod::Tasks::pending_job( $minion, 'self_check' ) ) {
-        return { level => 'warning', job => $check, text => "$text A new check is queued." };
+    if ( my $check = App::Clod::Tasks::pending_info( $minion, 'self_check' ) ) {
+        return { level => 'warning', job => $check->{id}, text => "$text A new check is " . doing($check) . q{.} };
     }
     return { level => 'warning', text => $text, buttons => [$button] };
 }
