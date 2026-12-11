@@ -84,7 +84,8 @@ our %SCHEMA = (
                 run_as        => { type => 'string', nullable => 1, default => undef, pattern => "$RUN_AS_RE" },
                 timeout       => seconds(3600),
                 allowed_tools => list_of( $TEXT, default => [ qw{Read Edit Write Grep Glob Bash(git:*) Bash(prove:*) Bash(perl:*) Bash(dzil:*) Bash(podchecker:*) Bash(perlcritic:*) Bash(perltidy:*) Bash(make:*) Bash(strace:*) Bash(gdb:*) Bash(nytprofhtml:*) Bash(nytprofmerge:*) Bash(clod-cpm:*) Bash(chmod:*) Bash(perldoc:*)}, @READ_COMMANDS ] ),
-                read_tools    => list_of( $TEXT, default => [ qw{Read Grep Glob}, ( map { "Bash(git $_:*)" } qw{log grep show diff blame status ls-files rev-parse} ), 'Bash(git reflog)', 'Bash(git reflog show:*)', @READ_COMMANDS ] ),
+                read_tools    => list_of( $TEXT, default => [ qw{Read Grep Glob}, ( map { "Bash(git $_:*)" } qw{log grep show diff blame status ls-files rev-parse} ),        'Bash(git reflog)', 'Bash(git reflog show:*)', @READ_COMMANDS ] ),
+                test_tools    => list_of( $TEXT, default => [ qw{Bash(prove:*) Bash(perl:*) Bash(make:*) Bash(dzil:*) Bash(podchecker:*) Bash(perlcritic:*) Bash(perldoc:*)}, 'Bash(git worktree add:*)' ] ),
                 extra_tools   => list_of($TEXT),
             }
         ),
@@ -358,7 +359,8 @@ page come from them.  Default 30.
 =item claude
 
 C<bin>, C<model>, C<timeout> in seconds, C<allowed_tools> for runs that change
-a repository, and C<read_tools> for runs that only read.
+a repository, C<read_tools> for runs that only read, and C<test_tools>, which
+a review of a branch of the spoke gets after C<read_tools>.
 
 The default C<allowed_tools> are the tools of the files and the Perl
 programs that a spoke is built and checked with: C<Read>, C<Edit>, C<Write>,
@@ -400,11 +402,18 @@ an account name, so that sudo cannot take it for an option or a UID.  The
 account brings its own C<CLAUDE_CODE_OAUTH_TOKEN>, usually through C<bin>, and
 the worker then needs none.
 
+The default C<test_tools> are C<prove>, C<perl>, C<make>, C<dzil>,
+C<podchecker>, C<perlcritic> and C<perldoc>, and C<git worktree add>, with
+which a review makes a copy of the base to run a new test against.  A review
+gets them only for a pull request whose head is a branch of the spoke, and not
+one from a fork, because they run the code of the branch.  They can write
+files in the clone of the review, which the bot removes after the run.
+
 C<extra_tools> is a list of Claude Code permission rules, such as
 C<Bash(bin/provision:*)>, added to C<allowed_tools> of this installation.  So
 the defaults stay, and only the runs that change a repository, C<spoke_fix>
-and C<spoke_address>, get the rules.  They never reach C<read_tools>, so
-triage, C<spoke_review> and C<reply> stay read-only.  The bot runs unattended,
+and C<spoke_address>, get the rules.  They never reach C<read_tools> or
+C<test_tools>, so triage, C<spoke_review> and C<reply> do not get them.  The bot runs unattended,
 so a rule here is permission that no person confirms.  Default none.  A
 program in a repository is better declared in F<clod.json> of that
 repository, as L<App::Clod::Tasks/declared_rules> says, where a change to it
