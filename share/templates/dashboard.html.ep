@@ -12,8 +12,6 @@
   </script>
   <style>
     .stat { font-size: 2rem; font-weight: 600; line-height: 1; }
-    .harness td, .harness th { white-space: nowrap; }
-    .harness td.cell { text-align: center; }
     .summary { max-width: 40rem; }
     /* The title under an origin is cut to one line, so its cap is the width
        that it asks of its column. */
@@ -98,7 +96,7 @@
         </div>
         <div class="card">
           <div class="table-responsive">
-            <table class="table table-sm harness mb-0">
+            <table class="table table-sm mb-0">
               <thead id="harness-head"></thead>
               <tbody id="harness-body"></tbody>
             </table>
@@ -195,7 +193,13 @@
     const when = t => t ? new Date(t * 1000).toLocaleString() : '';
     const stateColor = { active: 'primary', inactive: 'secondary', finished: 'success', failed: 'danger' };
     const badge = (text, color) => `<span class="badge text-bg-${color}">${esc(text)}</span>`;
-    const statusBadge = { pass: badge('pass', 'success'), fail: badge('fail', 'danger'), info: badge('info', 'secondary'), skip: badge('skip', 'light') };
+    // The color of each status of a harness check, and a mark for it, so that color is not the only signal.
+    const statusLook = { pass: ['success', '✓'], fail: ['danger', '✗'], info: ['secondary', '?'], skip: ['light', '–'] };
+    const statusBadge = Object.fromEntries(Object.entries(statusLook).map(([s, [color]]) => [s, badge(s, color)]));
+    const checkBadge = x => {
+      const [color, mark] = statusLook[x.status] || ['warning', x.status];
+      return `<span class="badge text-bg-${color}" title="${esc(x.detail)}">${esc(mark)} ${esc(x.check)}</span>`;
+    };
     const jobLink = id => `<a href="${minion}/jobs?id=${encodeURIComponent(id)}">#${esc(id)}</a>`;
 
     function card(title, value, sub, icon) {
@@ -353,17 +357,15 @@
         ? `${statusBadge[m.status] || ''} <strong>${esc(m.plugin)}</strong> marketplace pin: ${esc(m.detail)}. <span class="text-body-secondary small">Scanned ${esc(when(d.checked_at))}.</span>`
         : '<span class="text-body-secondary">No harness scan has finished yet.</span>';
       const checks = d.checks || [];
-      document.getElementById('harness-head').innerHTML = `<tr><th>Spoke</th><th class="small">Flavor</th>${checks.map(c => `<th class="text-center small">${esc(c)}</th>`).join('')}</tr>`;
+      document.getElementById('harness-head').innerHTML = '<tr><th>Spoke</th><th class="small">Flavor</th><th class="small">Checks</th></tr>';
       const repos = Object.keys(d.repos || {}).sort();
       document.getElementById('harness-body').innerHTML = repos.map(r => {
-        if (d.repos[r].unchecked) return `<tr><th>${esc(r)}</th><td colspan="${checks.length + 1}" class="text-body-secondary small">${esc(d.repos[r].unchecked)}</td></tr>`;
+        if (d.repos[r].unchecked) return `<tr><th class="text-nowrap">${esc(r)}</th><td colspan="2" class="text-body-secondary small">${esc(d.repos[r].unchecked)}</td></tr>`;
         const byName = Object.fromEntries(d.repos[r].checks.map(c => [c.check, c]));
         const flavor = d.repos[r].chosen ? esc(d.repos[r].flavor) : `${esc(d.repos[r].flavor)} <span class="text-body-secondary">(default)</span>`;
-        return `<tr><th>${esc(r)}</th><td class="small">${flavor}</td>${checks.map(c => {
-          const x = byName[c];
-          return x ? `<td class="cell" title="${esc(x.detail)}">${statusBadge[x.status] || esc(x.status)}</td>` : '<td></td>';
-        }).join('')}</tr>`;
-      }).join('') + Object.entries(d.errors || {}).map(([r, e]) => `<tr><th>${esc(r)}</th><td colspan="${checks.length + 1}" class="text-danger small">${esc(e)}</td></tr>`).join('');
+        const badges = checks.filter(c => byName[c]).map(c => checkBadge(byName[c])).join('');
+        return `<tr><th class="text-nowrap">${esc(r)}</th><td class="small text-nowrap">${flavor}</td><td><div class="d-flex flex-wrap gap-1">${badges}</div></td></tr>`;
+      }).join('') + Object.entries(d.errors || {}).map(([r, e]) => `<tr><th class="text-nowrap">${esc(r)}</th><td colspan="2" class="text-danger small">${esc(e)}</td></tr>`).join('');
     }
 
     const mergeBadge = { CONFLICTING: badge('needs a rebase', 'danger'), MERGEABLE: badge('mergeable', 'success'), UNKNOWN: badge('not known yet', 'secondary') };
