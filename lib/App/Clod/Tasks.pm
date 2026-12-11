@@ -4424,11 +4424,27 @@ sub packages_install ( $job, $config, $args ) {
     return $job->finish( { %result, output => $output, ( $resumed ? ( resumed => $resumed ) : () ) } );
 }
 
+=func pending_info
+
+C<($minion, $task, $repo, $note)>.  The newest job of C<$task> that waits or
+runs, as L<App::Clod::Jobs/list> gives it, or undef.  With C<$repo>, only a job
+with that value in its notes counts: in the note C<$note>, which is C<repo>
+unless it is given.
+
+Returns HashRef or undef: the job, or undef.
+
+    my $info = App::Clod::Tasks::pending_info( $minion, 'self_check' );
+
+=cut
+
+sub pending_info ( $minion, $task, $repo = undef, $note = 'repo' ) {
+    return List::Util::first { !defined $repo || ( $_->{notes}{$note} // q{} ) eq $repo } @{ App::Clod::Jobs::list( $minion, { tasks => [$task], states => [qw{inactive active}] } ) };
+}
+
 =func pending_job
 
-C<($minion, $task, $repo, $note)>.  The id of a job of C<$task> that waits or
-runs, or undef.  With C<$repo>, only a job with that value in its notes counts:
-in the note C<$note>, which is C<repo> unless it is given.
+C<($minion, $task, $repo, $note)>.  The id of the job that L</pending_info>
+finds, or undef.
 
 Returns Int or undef: the id, or undef.
 
@@ -4437,10 +4453,8 @@ Returns Int or undef: the id, or undef.
 =cut
 
 sub pending_job ( $minion, $task, $repo = undef, $note = 'repo' ) {
-    for my $info ( @{ App::Clod::Jobs::list( $minion, { tasks => [$task], states => [qw{inactive active}] } ) } ) {
-        return $info->{id} if !defined $repo || ( $info->{notes}{$note} // q{} ) eq $repo;
-    }
-    return;
+    my $info = pending_info( $minion, $task, $repo, $note ) or return;
+    return $info->{id};
 }
 
 =func queue_install
