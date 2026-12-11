@@ -73,6 +73,14 @@ $api->get( '/users/a-person'     => sub ($c) { return $c->render( json => { logi
 $api->get( '/users/no-type'      => sub ($c) { return $c->render( json => { login   => 'no-type' } ) } );
 $api->get( '/users/gone'         => sub ($c) { return $c->render( json => { message => 'Not Found' }, status => 404 ) } );
 
+$api->post(
+    '/*subject/reactions' => sub ($c) {
+        my $url = $c->req->url;
+        $seen{reacted} = [ $url->path->to_string, $c->req->json->{content} ];
+        return $c->render( json => { content => $c->req->json->{content} }, status => 201 );
+    }
+);
+
 # Answers each request with the next status of its queue, and then with 200.
 my %flaky;
 $api->any(
@@ -146,6 +154,21 @@ subtest graphql => sub {
     is( dies { $gh->mark_ready('PR_gone') },                              "GitHub GraphQL: Could not resolve to a node; and one more\n", 'an answer with errors dies with each of them, though its status is 200' );
     is( App::Clod::GitHub::graphql_url('https://api.github.test'),        'https://api.github.test/graphql',                             'the GraphQL API of github.com is beside its REST API' );
     is( App::Clod::GitHub::graphql_url('https://forge.test.test/api/v3'), 'https://forge.test.test/api/graphql',                         'and that of an Enterprise Server replaces /api/v3' );
+};
+
+subtest react => sub {
+    $gh->react( 'Test-Org/one', 18 );
+    is( $seen{reacted}, [ '/repos/Test-Org/one/issues/18/reactions', 'eyes' ], 'a reaction goes on the issue, eyes by default' );
+    $gh->react( 'Test-Org/one', 18, '+1', "${server}repos/Test-Org/one/issues/18" );
+    is( $seen{reacted}, [ '/repos/Test-Org/one/issues/18/reactions', '+1' ], 'and so does one whose comment is the issue itself' );
+    $gh->react( 'Test-Org/one', 18, 'eyes', "${server}repos/Test-Org/one/issues/comments/71" );
+    is( $seen{reacted}, [ '/repos/Test-Org/one/issues/comments/71/reactions', 'eyes' ], 'one with a comment goes on that comment' );
+    $gh->react( 'Test-Org/one', 18, 'eyes', "${server}repos/Test-Org/one/pulls/comments/73" );
+    is( $seen{reacted}, [ '/repos/Test-Org/one/pulls/comments/73/reactions', 'eyes' ], 'and one with a line comment on that line comment' );
+
+    my $enterprise = App::Clod::GitHub->new( token => 'test-token', api => "${server}api/v3", ua => $gh->ua );
+    $enterprise->react( 'Test-Org/one', 18, 'eyes', 'https://forge.test.test/api/v3/repos/Test-Org/one/issues/comments/71' );
+    is( $seen{reacted}, [ '/api/v3/repos/Test-Org/one/issues/comments/71/reactions', 'eyes' ], 'under the API base, whose path an Enterprise Server prefixes' );
 };
 
 subtest request => sub {

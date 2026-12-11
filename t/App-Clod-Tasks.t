@@ -85,6 +85,8 @@ $r->get('/repos/:o/:n/issues/:num/events')->to( cb => sub ($c) { $c->render( jso
 $r->get('/repos/:o/:n/issues/:num/comments')->to( cb => sub ($c) { $c->render( json => $state{issue_comments} // [ { id => 1, user => { login => 'someone' }, body => 'a comment' } ] ) } );
 $r->get('/repos/:o/:n/issues/:num')->to( cb => sub ($c) { $c->render( json => { title => 'The issue', body => 'Please fix it.', user => { login => 'someone' }, state => $state{closed}{ $c->param('num') } ? 'closed' : 'open' } ) } );
 $r->post('/repos/:o/:n/issues/:num/reactions')->to( cb => $record->('react') );
+$r->get( '/repos/:o/:n/:kind/comments/:id', [ kind => [qw(issues pulls)] ] )->to( cb            => sub ($c) { $c->render( json => { user => { login => $state{commenter} } } ) } );
+$r->post( '/repos/:o/:n/:kind/comments/:id/reactions', [ kind => [qw(issues pulls)] ] )->to( cb => $record->('react') );
 $r->post('/repos/:o/:n/issues/:num/comments')->to( cb => $record->('comment') );
 $r->post('/repos/:o/:n/issues/:num/assignees')->to( cb => $record->('assign') );
 $r->delete('/repos/:o/:n/issues/:num/assignees')->to( cb => $record->('unassign') );
@@ -416,6 +418,19 @@ subtest inbox_poll => sub {
     my $mention = run_job('inbox_poll');
     is( $minion->job( $mention->{result}{queued}[0] )->info->{task}, 'reply', 'a mention goes straight to a reply' );
 
+    # GitHub keeps one reaction of each kind per user on each subject, so the
+    # eyes go on the comment that the notification names.
+    my $reacted_on = sub ( $id, $type, $latest ) {
+        @calls = ();
+        my $kind = $type eq 'Issue' ? 'issues' : 'pulls';
+        $state{threads} = [ { id => $id, reason => 'mention', updated_at => "t$id", repository => { full_name => 'Test-Org/one' }, subject => { type => $type, url => "$api/repos/Test-Org/one/$kind/18", latest_comment_url => $latest } } ];
+        run_job('inbox_poll');
+        return [ map { $_->[1] } @{ calls_of('react') } ];
+    };
+    is( $reacted_on->( 70, 'Issue',       "$api/repos/Test-Org/one/issues/comments/71" ), ['/repos/Test-Org/one/issues/comments/71/reactions'], 'a mention in a comment gets its reaction on that comment' );
+    is( $reacted_on->( 72, 'PullRequest', "$api/repos/Test-Org/one/pulls/comments/73" ),  ['/repos/Test-Org/one/pulls/comments/73/reactions'],  'and a mention in a line comment, on that line comment' );
+    $minion->reset( { all => 1 } );
+
     # An assignment to a pull request, by an authorized user.
     my $own_pull = { user => { login => $BOT }, head => { repo => { full_name => 'Test-Org/one' } }, base => { ref => 'main' } };
     $state{events} = [ { event => 'assigned', assignee => { login => $BOT }, actor => { login => $BOT }, assigner => { login => 'trusted' } } ];
@@ -469,8 +484,10 @@ subtest inbox_poll => sub {
     like( $bare_job ? $bare_job->info : {}, { args => [ { kind => 'address_review', requester => 'trusted' } ] }, 'asked for by the author of the latest review' );
     $minion->reset( { all => 1 } );
 
+    @calls = ();
     my $self_url = $reviewed->( 25, latest_comment_url => "$api/repos/Test-Org/one/pulls/16" );
-    is( scalar @{ $self_url->{queued} }, 1, 'and so is one whose latest comment is the pull request itself' ) or diag Mojo::Util::dumper $self_url;
+    is( scalar @{ $self_url->{queued} },            1,                                           'and so is one whose latest comment is the pull request itself' ) or diag Mojo::Util::dumper $self_url;
+    is( [ map { $_->[1] } @{ calls_of('react') } ], ['/repos/Test-Org/one/issues/16/reactions'], 'which gets its reaction on the pull request' );
     $minion->reset( { all => 1 } );
 
     push @{ $state{review_comments} }, { id => 42, user => { login => 'stranger' }, body => 'Me too.', path => 'lib/X.pm', line => 3, in_reply_to_id => 41, created_at => '2026-01-01T00:00:09Z' };
