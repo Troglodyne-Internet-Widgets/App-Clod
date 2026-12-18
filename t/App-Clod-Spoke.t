@@ -10,6 +10,7 @@ use File::Temp       ();
 use IPC::Run         ();
 use Mojo::File       ();
 use List::Util       ();
+use POSIX            ();
 use Test::MockModule ();
 
 use App::Clod::Spoke();
@@ -102,6 +103,27 @@ subtest 'git refuses what the agent could change' => sub {
     like( dies { App::Clod::Spoke::commit( $tree, qw{--quiet --allow-empty -m}, 'by the worker' ) }, qr{refused,\ because\ every\ account\ can\ write\ \Q$open\E}, 'a commit of the worker runs no hook that another account can write' );
     like( dies { $spoke->git( q{-C}, "$tmp", 'status' ) },                                           qr{is\ not\ a\ git\ repository},                              'nor git in a directory that is no repository, where git would look above it' );
     $spoke->remove_worktree($tree);
+};
+
+# getegid answers a group other than that of the directory, as on the host.
+subtest 'what the group of the agent can write' => sub {
+    my $dir = $tmp->child('agent-group')->make_path;
+    chmod oct '2770', "$dir" or die "chmod $dir: $!";
+    is( App::Clod::Spoke::writable( "$dir", 0 ), undef, 'a directory that its group can write is safe when that group is the primary group of the worker' );
+    my $posix = Test::MockModule->new('POSIX');
+    $posix->redefine( getegid => sub () { ( stat $dir )[5] + 1 } );
+    my %was = map { $_ => mode($_) } "$tmp", $tmp->dirname->to_string;
+    foreach my $up ( keys %was ) { chmod oct '0700', $up or die "chmod $up: $!" }
+    is( App::Clod::Spoke::writable( "$dir", 0 ), "the group of $dir can write it", 'and not when it is another group, such as the group of the agent' );
+    is( App::Clod::Spoke::exposed("$dir"),       "the group of $dir can write it", 'which exposed says too' );
+    my $inside = $dir->child('inside')->make_path;
+    chmod oct '2750', "$inside" or die "chmod $inside: $!";
+    is( App::Clod::Spoke::exposed("$inside"), "the group of $dir can write it", 'as it does for what is in such a directory, which the agent could put in its place' );
+    chmod oct '3770', "$dir" or die "chmod $dir: $!";
+    is( App::Clod::Spoke::exposed("$inside"), undef, 'unless that directory has the sticky bit' );
+    chmod oct '2750', "$dir" or die "chmod $dir: $!";
+    is( App::Clod::Spoke::writable( "$dir", 0 ), undef, 'and a directory that the group of the agent can only read is safe' );
+    foreach my $up ( keys %was ) { chmod $was{$up}, $up or die "chmod $up: $!" }
 };
 
 subtest worktree => sub {

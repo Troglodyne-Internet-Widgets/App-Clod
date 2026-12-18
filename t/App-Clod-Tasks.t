@@ -283,6 +283,24 @@ sub answer ( $structured, %env ) {
 
 sub run_job ( $task, @args ) { return run_id( $minion->enqueue( $task => \@args ) ) }
 
+# Runs $code as the worker runs on the host, with the umask 0007, in a setgid
+# workspace whose group is not the primary group of the worker.
+sub as_service ($code) {
+    my $workspace = $tmp->child('workspace')->make_path;
+    my %was       = map { $_ => ( stat $_ )[2] & oct '7777' } "$workspace", "$tmp", $tmp->dirname->to_string;
+    chmod oct '3770', "$workspace" or die "chmod $workspace: $!";
+    foreach my $up ( "$tmp", $tmp->dirname->to_string ) { chmod oct '0700', $up or die "chmod $up: $!" }
+    my $posix = Test::MockModule->new('POSIX');
+    $posix->redefine( getegid => sub () { ( stat $workspace )[5] + 1 } );
+    my $umask = umask oct '0007';
+    my $out   = eval { $code->() };
+    my $error = $@;
+    umask $umask;
+    foreach my $path ( keys %was ) { chmod $was{$path}, $path or die "chmod $path: $!" }
+    die $error if $error;
+    return $out;
+}
+
 # Runs the job in this process, where the fake GitHub is listening.
 sub run_id ($id) {
     local @ENV{ keys %fake } = values %fake;
@@ -2396,6 +2414,22 @@ subtest 'a spoke run gets what its spoke needs' => sub {
     my $no_lib = qr/no\ lib\ of\ what\ the\ spoke\ needs:/;
     like( $exposed->{notes}{log}, bag { item { message => qr/$no_lib.*every\ account\ can\ write/ }; etc }, 'and the job says why' );
     chmod 0750, "$harness" or die "chmod $harness: $!";
+
+    my $made = $tmp->child(qw{workspace harness-lib});
+    $config->{harness_lib} = "$made";
+    $config->{agent_lib}   = $tmp->child(qw{workspace agent-lib})->make_path( { mode => oct '0750' } )->to_string;
+    my $job = $minion->job( $minion->enqueue( spoke_fix => [] ) );
+    as_service(
+        sub () {
+            my $lib = eval { App::Clod::Tasks::spoke_deps( $job, $config, "$tmp" ) };
+            is( $lib,                                                       "$made", 'a spoke run as the service runs it, in a workspace that the group of the agent shares, gets the harness lib that it makes there' ) or diag $@;
+            is( sprintf( '%04o', ( ( stat $made )[2] // 0 ) & oct '7777' ), '2750',  'which the group of the agent can read and cannot write, though the umask of the worker lets the group write' );
+            my %env = eval { App::Clod::Tasks::prerequisites_env( $job, $config, "$tmp" ) };
+            like( $env{PERL5LIB} // q{}, qr{:\Q$made\E/lib/perl5\z}, 'and a harness fix after that run commits with that lib' ) or diag $@;
+        }
+    );
+    $made->remove_tree;
+    Mojo::File->new( delete $config->{agent_lib} )->remove_tree;
 
     ( @asked, @libs ) = ();
     delete $config->{harness_lib};
