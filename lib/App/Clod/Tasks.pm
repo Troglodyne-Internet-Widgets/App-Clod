@@ -3621,13 +3621,17 @@ and to run into C<harness_lib>, as L<App::Clod::Deps/install_needed> does, and
 returns that lib.  What is missing is what a claude run cannot load, with
 C<agent_lib> and then C<harness_lib> on its C<PERL5LIB>.  So C<harness_lib>
 gets a module that only C<local_lib> of the worker has.  The job notes what it installed, and an install that fails,
-and the lib is still returned with what it has.  It makes C<harness_lib> with
-the umask of the caller.  These are CPAN modules only.  The system packages of
+and the lib is still returned with what it has.  It makes C<harness_lib> mode
+0750, whatever the umask of the caller, and in a workspace with the setgid bit
+the lib gets the group of the agent.  So the run can read the lib, and the
+agent cannot write it.  These are CPAN modules only.  The system packages of
 a spoke go through L</packages_install>, which a person confirms.
 
 Returns Str or nothing: C<harness_lib>, or nothing when F<clod.conf> names
 none.  Dies before it installs anything when the agent could change the lib, as
-L<App::Clod::Spoke/exposed> says, because the worker runs what is in it.
+L<App::Clod::Spoke/exposed> says, because the worker runs what is in it.  A lib
+that already exists keeps its mode, because the agent could have put a file in
+it while it could write it.
 
     my $lib = App::Clod::Tasks::spoke_deps( $job, $config, $tree );
 
@@ -3635,7 +3639,7 @@ L<App::Clod::Spoke/exposed> says, because the worker runs what is in it.
 
 sub spoke_deps ( $job, $config, $tree ) {
     my $own = $config->{harness_lib} // return;
-    Mojo::File->new($own)->make_path;
+    Mojo::File->new($own)->make_path( { mode => oct '0750' } );
     my $why = App::Clod::Spoke::exposed( Mojo::File->new($own)->realpath->to_string );
     die "Nothing is installed into $own, because $why\n" if defined $why;
     my @installed = eval {
@@ -3658,8 +3662,8 @@ The hooks run with what there is after an install that fails.  With neither
 lib, it installs nothing and returns nothing.
 
 The hooks, perltidy and perlcritic run as the worker with these paths.  So it
-makes C<harness_lib> with the umask of the caller, and dies before it installs
-anything when the agent could change either lib, as
+dies before it installs anything when the agent could change C<agent_lib>, and
+L</spoke_deps> dies when it could change C<harness_lib>, as
 L<App::Clod::Spoke/exposed> says.  It never gives the worker C<agent_own_lib>,
 because every claude run can change what is in it.
 
@@ -3671,14 +3675,13 @@ each a Str.  The list is empty with neither lib.
 =cut
 
 sub prerequisites_env ( $job, $config, $tree ) {
-    Mojo::File->new( $config->{harness_lib} )->make_path if defined $config->{harness_lib};
-    my @libs = grep { defined && -d } @$config{qw{agent_lib harness_lib}};
-    return if !@libs;
+    my @libs = grep { defined && -d } $config->{agent_lib};
     for my $lib (@libs) {
         my $why = App::Clod::Spoke::exposed( Mojo::File->new($lib)->realpath->to_string ) // next;
         die "The harness commit runs nothing from $lib, because $why\n";
     }
-    spoke_deps( $job, $config, $tree );
+    push @libs, spoke_deps( $job, $config, $tree );
+    return if !@libs;
     return (
         PERL5LIB => join( q{:}, grep { $_ ne q{} } $ENV{PERL5LIB} // q{}, map { "$_/lib/perl5" } @libs ),
         PATH     => join( q{:}, grep { $_ ne q{} } $ENV{PATH}     // q{}, map { "$_/bin" } @libs ),
