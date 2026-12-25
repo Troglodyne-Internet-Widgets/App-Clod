@@ -67,6 +67,7 @@ return sub {
     return qw{t/App-Clod-Tasks.t t/App-Clod.t}                                                                       if $path =~ m{\Ashare/prompts/}sx;
     return qw{t/App-Clod.t t/App-Clod-Controller-Dashboard.t t/App-Clod-Login.t t/App-Clod-Assets.t}                 if $path =~ m{\Ashare/templates/}sx;
     return qw{t/App-Clod-Deps.t t/App-Clod-Claude.t t/clod-skill-edits.t t/clod-wait-leftovers.t t/App-Clod-Tasks.t} if $path =~ m{\Ashare/agent-bin/}sx;
+    return 't/App-Clod-Replica.t'                                                                                    if $path =~ m{\Ashare/replica/}sx;
     return qw{t/App-Clod-Claude.t t/App-Clod-Tasks.t}                                                                if $path eq q{t/bin/fake-claude};
     return qw{t/App-Clod-Loccount.t t/App-Clod-Tasks.t}                                                              if $path eq q{t/bin/fake-loccount};
     return qw{t/App-Clod-Loccount.t t/App-Clod-Tasks.t}                                                              if $path =~ m{\At/data/loccount-}sx;

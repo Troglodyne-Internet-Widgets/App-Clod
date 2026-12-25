@@ -1,0 +1,41 @@
+# The image that clod-replica build makes: one host of the bot, as the clod
+# recipe of trog-provisioner makes it, with no secret in it.  App::Clod::Replica
+# has the whole account.  The build mounts the perl of the host at PERL_PREFIX,
+# and so must every container of the image.
+FROM docker.io/library/ubuntu:24.04
+ARG PERL_PREFIX
+
+# tzdata and /etc/localtime, because dzil dies with no local time zone.  The
+# headers are for a module that install_needed builds.
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      systemd systemd-sysv dbus sudo git ca-certificates build-essential libssl-dev zlib1g-dev tzdata \
+ && ln -sf /usr/share/zoneinfo/Etc/UTC /etc/localtime \
+ && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# The accounts, modes and groups of the clod recipe of trog-provisioner.
+RUN groupadd --system clod-agent \
+ && groupadd --system clod \
+ && useradd --system --gid clod --groups clod-agent --home-dir /opt/replica --create-home --shell /usr/sbin/nologin clod \
+ && chmod 0751 /opt/replica \
+ && install -d -o root -g root -m 0755 /opt/replica/agents \
+ && useradd --system --gid clod-agent --home-dir /opt/replica/agents/clod-agent --create-home --shell /usr/sbin/nologin clod-agent \
+ && chmod 0750 /opt/replica/agents/clod-agent \
+ && install -d -o clod -g clod-agent -m 3770 /opt/replica/workspace \
+ && install -d -o clod -g clod -m 0750 /opt/replica/perl5 /opt/replica/clod-state \
+ && install -d -o clod -g clod-agent -m 2750 /opt/replica/agent-perl5 \
+ && ln -s "$PERL_PREFIX" /opt/replica/perl
+
+COPY --chown=root:root --chmod=0440 clod.sudoers /etc/sudoers.d/clod
+COPY --chown=root:root --chmod=0644 clod-worker.service /etc/systemd/system/clod-worker.service
+COPY --chown=clod:clod --chmod=0640 clod.conf /opt/replica/clod.conf
+COPY --chown=clod:clod App-Clod /opt/replica/App-Clod
+
+# What the checkout needs and the perl of the host lacks, into the local lib.
+RUN cd /opt/replica/App-Clod \
+ && setpriv --reuid clod --regid clod --init-groups env HOME=/opt/replica PATH=/opt/replica/perl/bin:/usr/bin:/bin \
+      /opt/replica/perl/bin/perl -Ilib -MApp::Clod::Deps \
+      -e 'print map { "installed $_\n" } App::Clod::Deps::install_needed( q{/opt/replica/perl5}, q{/opt/replica/App-Clod} )'
+
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

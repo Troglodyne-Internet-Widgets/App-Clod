@@ -1,0 +1,3 @@
+# The sudoers file of the clod recipe of trog-provisioner.
+Defaults>clod-agent umask=0007
+clod ALL=(clod-agent) NOPASSWD:SETENV: ALL
