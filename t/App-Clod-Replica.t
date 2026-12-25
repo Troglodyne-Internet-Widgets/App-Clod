@@ -51,6 +51,14 @@ subtest 'build' => sub {
     is( $context->child( 'App-Clod', 'committed' )->slurp, "on the branch\n", 'the context has a clone of the checkout, on its branch' );
     ok( -d $context->child( 'App-Clod',  '.git' ),        'which is a git checkout, as App::Clod::checkout wants' );
     ok( !-e $context->child( 'App-Clod', 'uncommitted' ), 'and has nothing that the checkout did not commit' );
+    my $worktree = Mojo::File->new( "$tmp", 'worktree' );
+    $git->( qw{worktree add --quiet -b in-a-worktree}, "$worktree" );
+    $worktree->child('committed')->spew("in the worktree\n");
+    $git->( q{-C}, "$worktree", qw{commit --quiet -am three} );
+    $context->remove_tree;
+    App::Clod::Replica::build($worktree);
+    is( $context->child( 'App-Clod', 'committed' )->slurp, "in the worktree\n", 'a worktree of a checkout gives a clone on the branch of the worktree' );
+
     my $names = $context->list->map('basename');
     is( $names->sort->to_array, [qw{Containerfile clod-worker.service clod.conf clod.sudoers}], 'beside each file of share/replica' );
 

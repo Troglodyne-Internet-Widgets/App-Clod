@@ -505,6 +505,24 @@ subtest 'a rebase that stops, in a clone of the agent' => sub {
     $foreign->( sub { $agent->remove_worktree($tree) } );
 };
 
+subtest 'git_dir and upload_pack' => sub {
+    my $wt = $tmp->child('git-dir-worktree');
+    git( q{-C}, "$seed", qw{worktree add --quiet -b in-a-worktree}, "$wt" );
+    is( App::Clod::Spoke::git_dir("$seed")->to_string, $seed->realpath->child('.git')->to_string,                              'the git directory of a checkout is its .git' );
+    is( App::Clod::Spoke::git_dir("$wt")->to_string,   $seed->realpath->child(qw{.git worktrees git-dir-worktree})->to_string, 'of a worktree, the directory that its .git file names' );
+    is( App::Clod::Spoke::git_dir("$bare")->to_string, $bare->realpath->to_string,                                             'and of a bare clone, the clone itself' );
+    like( dies { App::Clod::Spoke::git_dir("$tmp") }, qr{\ is\ not\ a\ git\ repository\n\z}, 'it dies on a directory that is none of them' );
+
+    my $through = $tmp->child('cloned-through');
+    git( qw{clone --quiet --no-local -u}, App::Clod::Spoke::upload_pack( App::Clod::Spoke::git_dir("$wt") ), "$wt", "$through" );
+    is( git( q{-C}, "$through", qw{branch --show-current} ), 'in-a-worktree', 'a clone through the upload-pack of a worktree gets its branch' );
+
+    my $odd = $tmp->child(q{it's $HOME});
+    git( qw{init --quiet --bare}, "$odd" );
+    ok( lives { git( qw{clone --quiet --no-local -u}, App::Clod::Spoke::upload_pack("$odd"), "$odd", "$tmp/cloned-odd" ) }, 'the upload-pack quotes a path that a shell would split or expand' ) or diag $@;
+    git( q{-C}, "$seed", qw{worktree remove}, "$wt" );
+};
+
 subtest git => sub {
     like( dies { $spoke->git(qw{rev-parse --verify no-such-ref}) }, qr/\Agit\ rev-parse\ --verify\ no-such-ref:\ fatal:\ [^\n]+\n\z/, 'a failing git command dies with its error, on one line, with no file or line' );
     ok( !( grep { index( $_, 'test-token' ) >= 0 } git( '--git-dir', $spoke->mirror->to_string, 'config', '--list' ) ), 'the token is not in the clone\'s configuration' );
