@@ -14,3 +14,14 @@ x_system_packages:
     deb: aspell-en
     rpm: aspell-en
     test: aspell --lang=en_US -a
+  # App::Clod::Replica builds and runs its image with rootless podman.
+  podman:
+    deb: podman
+    rpm: podman
+    test: podman --version
+  # Rootless podman maps the subordinate ids of the account with newuidmap and
+  # newgidmap, which take no option that exits 0.
+  uidmap:
+    deb: uidmap
+    rpm: shadow-utils
+    test: test -x /usr/bin/newuidmap

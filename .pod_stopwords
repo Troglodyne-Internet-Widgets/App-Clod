@@ -197,6 +197,7 @@ perlcritic
 perltidy
 PKI
 plaintext
+podman
 POSIX
 pragmas
 preflight
@@ -253,6 +254,7 @@ substring
 subtest
 subtype
 sudo
+sudoers
 symlink
 symlinked
 symlinking

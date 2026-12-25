@@ -1,0 +1,27 @@
+#!perl
+use 5.040;
+use warnings FATAL => 'all';
+use re '/aasx';
+
+# PODNAME: clod-replica
+# ABSTRACT: Build the image of a replica of the bot
+
+use App::Clod::Replica ();
+
+my $what = shift // q{};
+die "Usage: clod-replica build\n" if $what ne 'build';
+print App::Clod::Replica::build() or die "Cannot print: $!\n";
+
+__END__
+
+=head1 SYNOPSIS
+
+    clod-replica build
+
+=head1 DESCRIPTION
+
+Builds the image of L<App::Clod::Replica> from the checkout that this script
+is in, and prints what podman printed.  It reads no F<clod.conf>, so the
+agent can run it in its own clone.
+
+=cut

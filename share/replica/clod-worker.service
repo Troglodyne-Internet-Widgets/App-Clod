@@ -1,0 +1,22 @@
+# The worker unit of the clod recipe of trog-provisioner, with the paths of
+# the replica and no EnvironmentFile, because the replica has no token.
+[Unit]
+Description=App::Clod worker (replica)
+
+[Service]
+Type=simple
+User=clod
+Group=clod
+WorkingDirectory=/opt/replica/App-Clod
+Environment=CLOD_CONFIG=/opt/replica/clod.conf
+Environment=HOME=/opt/replica
+UMask=0007
+Environment=MOJO_MODE=production
+Environment=PERL5LIB=/opt/replica/perl5/lib/perl5
+Environment=PATH=/opt/replica/perl5/bin:/opt/replica/perl/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/replica/perl/bin/perl -I/opt/replica/App-Clod/lib /opt/replica/App-Clod/script/clod minion worker -j 1
+KillMode=mixed
+TimeoutStopSec=3660
+
+[Install]
+WantedBy=multi-user.target
