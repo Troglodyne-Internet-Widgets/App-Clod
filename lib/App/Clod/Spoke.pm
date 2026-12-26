@@ -287,6 +287,46 @@ sub guard (@args) {
     return;
 }
 
+=func git_dir
+
+C<($dir)>.  The git directory of C<$dir>, with its real path, which is the
+path that git compares with C<safe.directory>: F<.git> of a checkout, the
+directory that the F<.git> file of a worktree names, or C<$dir> itself for a
+bare clone.  Dies when C<$dir> is none of them, because git would then look
+for a repository above it, and when a F<.git> file names no directory.
+
+Returns Mojo::File, the git directory.
+
+    my $gitdir = App::Clod::Spoke::git_dir($dir);
+
+=cut
+
+sub git_dir ($dir) {
+    my $top = Mojo::File->new($dir)->realpath;
+    my $dot = $top->child('.git');
+    return $dot                                         if -d $dot;
+    return named( $top, $dot, qr{\Agitdir:\ ([^\n]+)} ) if -e $dot;
+    return $top                                         if -e $top->child('HEAD');
+    die "$dir is not a git repository\n";
+}
+
+=func upload_pack
+
+C<($dir)>.  The command line of an C<upload-pack> that trusts the git
+directory C<$dir>, for the C<-u> of a clone of a repository on disk that
+another account owns.  git does not pass C<-c> on to the C<upload-pack> that
+it runs for a repository on disk, so the command carries its own.
+
+Returns Str, the command line, quoted for a shell.
+
+    my $upload = App::Clod::Spoke::upload_pack( App::Clod::Spoke::git_dir($dir) );
+
+=cut
+
+sub upload_pack ($dir) {
+    return 'git -c safe.directory=' . String::ShellQuote::shell_quote("$dir") . ' upload-pack';
+}
+
 =func control_files
 
 C<($dir)>.  The files that decide which configuration git reads in C<$dir>,
@@ -294,8 +334,7 @@ as L<Mojo::File> objects with their real paths: the F<.git> file of a
 worktree, the git directory that it names, the F<commondir> file in that
 directory, the common directory that it names, and the F<config> in it.  For a
 bare clone, or a checkout whose F<.git> is a directory, the git directory is
-the common directory.  Dies when C<$dir> is neither a worktree nor a git
-directory, because git would then look for a repository above it.
+the common directory.  Dies as L</git_dir> dies.
 
 F<config.worktree> is not among them, because git reads it only when
 C<extensions.worktreeConfig> is on in F<config>.
@@ -307,17 +346,9 @@ Returns Mojo::File, each file, as a list.
 =cut
 
 sub control_files ($dir) {
-    my $top = Mojo::File->new($dir)->realpath;
-    my $dot = $top->child('.git');
-    my @files;
-    my $gitdir;
-    if    ( -d $dot ) { $gitdir = $dot }
-    elsif ( -e $dot ) {
-        push @files, $dot;
-        $gitdir = named( $top, $dot, qr{\Agitdir:\ ([^\n]+)} );
-    }
-    elsif ( -e $top->child('HEAD') ) { $gitdir = $top }
-    else                             { die "$dir is not a git repository\n" }
+    my $dot    = Mojo::File->new($dir)->realpath->child('.git');
+    my $gitdir = git_dir($dir);
+    my @files  = -e $dot && !-d _ ? ($dot) : ();
     my $common = $gitdir;
     my $link   = $gitdir->child('commondir');
     if ( -e $link ) {
@@ -698,7 +729,7 @@ L</head>.
 
 sub clone ( $self, $dir, @checkout ) {
     my $mirror = $self->mirror->realpath;
-    my $upload = 'git -c safe.directory=' . String::ShellQuote::shell_quote("$mirror") . ' upload-pack';
+    my $upload = upload_pack($mirror);
     my @author = ( ( $self->author_name ? ( q{-c}, 'user.name=' . $self->author_name ) : () ), ( $self->author_email ? ( q{-c}, 'user.email=' . $self->author_email ) : () ) );
     $self->git_as_owner( undef, \undef, qw{clone --quiet --shared --no-checkout -u}, $upload, q{-c}, "remote.origin.uploadpack=$upload", qw{-c core.hooksPath=git-hooks}, @author, "$mirror", "$dir" );
     $self->git_as_owner( $dir,  \undef, q{-C}, "$dir", qw{config remote.origin.fetch +refs/remotes/origin/*:refs/remotes/origin/*} );

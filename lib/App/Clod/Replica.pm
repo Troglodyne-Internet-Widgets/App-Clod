@@ -10,8 +10,9 @@ use re '/aasx';
 use Config     ();
 use File::Temp ();
 
-use App::Clod       ();
-use App::Clod::Deps ();
+use App::Clod        ();
+use App::Clod::Deps  ();
+use App::Clod::Spoke ();
 
 # podman, found on the PATH.  A test points it at a fake.  This is the CLI and
 # not the REST API, because the API needs a podman service running as the
@@ -29,7 +30,10 @@ our $TIMEOUT = 1800;
 C<($checkout)>.  Builds the image C<$IMAGE> from F<share/replica> and a clone
 of the git checkout C<$checkout>, default L<App::Clod/checkout>.  The clone
 has what C<$checkout> committed, on the branch that it has checked out, and
-nothing that it did not commit.  The build mounts the perl that runs this,
+nothing that it did not commit.  git reads the checkout through an
+C<upload-pack> that trusts it, as L<App::Clod::Spoke/upload_pack> gives it,
+so an account can build from a checkout that another account owns, such as
+the agent from the checkout of the bot.  The build mounts the perl that runs this,
 read-only, at the same path, and so must each container of the image.  So the
 host and the image share one perl, and the image installs into its own local
 lib only what the clone needs and that perl lacks.
@@ -44,7 +48,8 @@ L<App::Clod::Deps/run> dies when git or podman fails.
 sub build ( $checkout = App::Clod::checkout() ) {
     die "There is no checkout to build the replica from\n" if !defined $checkout;
     my $context = File::Temp->newdir;
-    App::Clod::Deps::run( {}, qw{git clone --quiet --no-hardlinks}, "$checkout", "$context/App-Clod" );
+    my $upload  = App::Clod::Spoke::upload_pack( App::Clod::Spoke::git_dir("$checkout") );
+    App::Clod::Deps::run( {}, qw{git clone --quiet --no-local -u}, $upload, "$checkout", "$context/App-Clod" );
     for my $file ( App::Clod::share_dir()->child('replica')->list->each ) {
         $file->copy_to("$context");
     }
