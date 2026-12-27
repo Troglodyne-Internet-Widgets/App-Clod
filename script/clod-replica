@@ -16,8 +16,20 @@ if ( $what eq 'build' ) {
 elsif ( $what eq 'run' && @ARGV == 1 ) {
     print Mojo::JSON::encode_json( App::Clod::Replica::run( $ARGV[0] ) ), "\n" or die "Cannot print: $!\n";
 }
+elsif ( $what eq 'replay' ) {
+    my @fixtures = @ARGV ? @ARGV : App::Clod::Replica::replays()->each;
+    die "There is no fixture to replay\n" if !@fixtures;
+    App::Clod::Replica::build();
+    my $failed = 0;
+    for my $fixture (@fixtures) {
+        my $differences = App::Clod::Replica::replay("$fixture")->{differences};
+        $failed++ if defined $differences;
+        print defined $differences ? "not ok - $fixture\n$differences" : "ok - $fixture\n" or die "Cannot print: $!\n";
+    }
+    exit( $failed ? 1 : 0 );
+}
 else {
-    die "Usage: clod-replica build\n       clod-replica run FIXTURE\n";
+    die "Usage: clod-replica build\n       clod-replica run FIXTURE\n       clod-replica replay [FIXTURE ...]\n";
 }
 
 __END__
@@ -26,6 +38,7 @@ __END__
 
     clod-replica build
     clod-replica run FIXTURE
+    clod-replica replay [FIXTURE ...]
 
 =head1 DESCRIPTION
 
@@ -35,5 +48,12 @@ the agent can run it in its own clone.
 
 C<run> runs the job of the fixture directory C<FIXTURE> in a container of that
 image, and prints what L<App::Clod::Replica/run> returns, as JSON.
+
+C<replay> builds the image, then replays each fixture C<FIXTURE>, by default
+each of L<App::Clod::Replica/replays>.  For each fixture, it prints C<ok> or
+C<not ok> and the path, and after C<not ok> the differences that
+L<App::Clod::Replica/replay> returns.  It exits 1 when a fixture does not
+match.  Run it as C<perl -Ilib script/clod-replica replay> from the top of a
+checkout, so that it replays the code of that checkout.
 
 =cut
