@@ -1,0 +1,34 @@
+#!/usr/bin/env perl
+use 5.040;
+no autovivification;
+use warnings FATAL => 'all';
+use re '/aasx';
+
+# Serves Test::Clod::FakeGitHub, as the replica runs it:
+#
+#     fake-github STATE CALLS REMOTE LISTEN
+#
+# STATE is a JSON file with the state of the fake, CALLS a file that gets each
+# call that changes something as a line of JSON, REMOTE the directory of the
+# bare repositories, and LISTEN a URL such as http://127.0.0.1:8899.
+use Mojo::File           ();
+use Mojo::JSON           ();
+use Mojo::Server::Daemon ();
+
+use FindBin::libs;
+use Test::Clod::FakeGitHub ();
+
+my ( $state_file, $calls_file, $remote, $listen ) = @ARGV;
+die "Usage: fake-github STATE CALLS REMOTE LISTEN\n" if !defined $listen;
+my %state = %{ Mojo::JSON::decode_json( Mojo::File->new($state_file)->slurp ) };
+my @calls;
+my $app = Test::Clod::FakeGitHub::app( state => \%state, calls => \@calls, remote => $remote );
+$app->hook(
+    after_dispatch => sub ($c) {
+        return if !@calls;
+        my $fh = Mojo::File->new($calls_file)->open('>>');
+        for my $call ( splice @calls ) { print {$fh} Mojo::JSON::encode_json($call), "\n" }
+        close $fh or die "$calls_file: $!";
+    }
+);
+Mojo::Server::Daemon->new( app => $app, listen => [$listen], silent => 1 )->run;

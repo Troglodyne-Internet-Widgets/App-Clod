@@ -28,6 +28,8 @@ RUN groupadd --system clod-agent \
 
 COPY --chown=root:root --chmod=0440 clod.sudoers /etc/sudoers.d/clod
 COPY --chown=root:root --chmod=0644 clod-worker.service /etc/systemd/system/clod-worker.service
+COPY --chown=root:root --chmod=0644 clod-fake-github.service /etc/systemd/system/clod-fake-github.service
+COPY --chown=root:root --chmod=0755 fake-claude /opt/replica/fake-claude
 COPY --chown=clod:clod --chmod=0640 clod.conf /opt/replica/clod.conf
 COPY --chown=clod:clod App-Clod /opt/replica/App-Clod
 
@@ -35,7 +37,10 @@ COPY --chown=clod:clod App-Clod /opt/replica/App-Clod
 RUN cd /opt/replica/App-Clod \
  && setpriv --reuid clod --regid clod --init-groups env HOME=/opt/replica PATH=/opt/replica/perl/bin:/usr/bin:/bin \
       /opt/replica/perl/bin/perl -Ilib -MApp::Clod::Deps \
-      -e 'print map { "installed $_\n" } App::Clod::Deps::install_needed( q{/opt/replica/perl5}, q{/opt/replica/App-Clod} )'
+      -e 'print map { "installed $_\n" } App::Clod::Deps::install_needed( q{/opt/replica/perl5}, q{/opt/replica/App-Clod} )' \
+ && cp -a /opt/replica/perl5 /opt/replica/fake-perl5 \
+ && chown -R root:root /opt/replica/fake-perl5 \
+ && chmod -R a+rX,go-w /opt/replica/fake-perl5
 
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]

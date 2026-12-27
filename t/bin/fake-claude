@@ -7,6 +7,7 @@ use re '/aasx';
 # lines named by FAKE_CLAUDE_STREAM, and records its arguments, its working
 # directory and the prompt where FAKE_CLAUDE_RECORD says, NUL between them.
 use Cwd                             ();
+use File::Temp                      ();
 use IPC::Run                        ();
 use JSON::Validator::Schema::Draft4 ();
 use Mojo::File                      ();
@@ -20,6 +21,31 @@ if ( ( $ARGV[0] // q{} ) eq 'plugin' ) {
 }
 
 my $prompt = do { local $/ = undef; readline \*STDIN };
+
+# FAKE_CLAUDE_SCRIPT names a JSON file that holds a list of runs, for a
+# caller such as the replica, whose sudo passes no FAKE_CLAUDE_ variable.
+# Each run of the fake takes the next one, and counts in the file beside it
+# with .next on its name, so the account that runs the fake must be able to
+# write its directory.  A run is an object whose keys name the variables
+# below, in lower case, without FAKE_CLAUDE_: stream is a list of the events
+# to print, and file is the name and the text.  A variable that is set wins.
+my $stream_of_script;
+if ( my $script = $ENV{FAKE_CLAUDE_SCRIPT} ) {
+    my $runs  = Mojo::JSON::decode_json( Mojo::File->new($script)->slurp );
+    my $count = Mojo::File->new("$script.next");
+    my $index = -e $count ? $count->slurp : 0;
+    my $run   = $runs->[$index] // die "$script has no run $index\n";
+    $count->spew( $index + 1 );
+    my %env = %$run;
+    if ( my $events = delete $env{stream} ) {
+        $stream_of_script = File::Temp->new;
+        for my $event (@$events) { print {$stream_of_script} Mojo::JSON::encode_json($event), "\n" }
+        close $stream_of_script or die "$stream_of_script: $!";
+        $env{stream} = $stream_of_script->filename;
+    }
+    @env{qw{file text}} = @{ delete $env{file} } if $env{file};
+    $ENV{"FAKE_CLAUDE_\U$_"} //= $env{$_} for keys %env;
+}
 
 # FAKE_CLAUDE_SEAL names a directory that the run cannot write while it works,
 # as the agent cannot write the top of the bare clone.

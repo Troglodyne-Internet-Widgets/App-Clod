@@ -1,0 +1,5 @@
+#!/bin/sh
+# The claude.bin of the replica.  sudo passes no FAKE_CLAUDE_ variable, so this
+# names the script of the fixture, and the fake reads its modules from a copy
+# of the local lib that the agent can read.
+FAKE_CLAUDE_SCRIPT=/opt/replica/fixture/claude.json PERL5LIB=/opt/replica/fake-perl5/lib/perl5 exec /opt/replica/perl/bin/perl /opt/replica/App-Clod/t/bin/fake-claude "$@"

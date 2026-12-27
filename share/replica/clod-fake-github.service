@@ -1,0 +1,12 @@
+# The fake GitHub of t/, which App::Clod::Replica::run starts on the state of its
+# fixture.  The worker reaches it at the github_api of the clod.conf of the replica.
+[Unit]
+Description=The fake GitHub of the replica
+
+[Service]
+Type=simple
+User=clod
+Group=clod
+UMask=0007
+Environment=PERL5LIB=/opt/replica/perl5/lib/perl5
+ExecStart=/opt/replica/perl/bin/perl /opt/replica/App-Clod/t/bin/fake-github /opt/replica/fixture/github.json /opt/replica/fixture/calls.jsonl /opt/replica/fixture/remote http://127.0.0.1:8899
