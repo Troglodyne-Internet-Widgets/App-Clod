@@ -20,8 +20,10 @@ our @DZIL     = ('dzil');
 our @CPM      = ('cpm');
 our @OUTDATED = ('cpan-outdated');
 
-# The cpm resolver of the second try of install, which share/agent-bin/clod-cpm repeats.
-our $BACKPAN = 'metadb,https://cpanmetadb.plackperl.org/v1.0/,https://backpan.perl.org/';
+# The cpm resolvers of the later tries of install, in order, which
+# share/agent-bin/clod-cpm repeats.  Each takes the version from cpanmetadb and
+# the tarball from its mirror: the master of CPAN, then BackPAN.
+our @RETRIES = map { "metadb,https://cpanmetadb.plackperl.org/v1.0/,$_" } qw{https://www.cpan.org/ https://backpan.perl.org/};
 
 # The tools of the agent that every spoke needs, beside the policies of the
 # critic profiles of the standards.  App::Clod::Config lets a run use them.
@@ -117,11 +119,15 @@ installs with C<umask 0027>, so the group of the lib may read what it installs
 and not change it.  A
 module can carry a version range in the syntax of cpm, such as C<Foo~1.2>.
 
-When cpm cannot fetch a distribution, it runs cpm again, with the tarballs from
-BackPAN.  The index can name a release for hours before the mirrors have it.
+When cpm cannot fetch a distribution, it runs cpm again with the tarballs from
+www.cpan.org, and then once more with the tarballs from BackPAN.  The index can
+name a release for hours before a mirror has it, and the mirrors do not catch
+up in one order: cpm's own mirror, cpan.metacpan.org, can lack a release that
+www.cpan.org has, and BackPAN can have one that neither has.  Each try installs
+what it can, so a later try needs only what the earlier ones could not fetch.
 
 Returns nothing.  It does nothing when C<@modules> is empty.  Dies with the
-error of L</run> when cpm fails, and the error of the second cpm when that one
+error of L</run> when cpm fails to build a distribution, or when the last try
 fails too.  It puts the umask back first.
 
     App::Clod::Deps::install( $lib, 'Mojolicious', 'Minion~10.0' );
@@ -133,7 +139,10 @@ sub install ( $lib, @modules ) {
     my @cpm   = ( @CPM, qw{install --without-test -L}, "$lib" );
     my $umask = umask oct '0027';
     my $ok    = eval { run( {}, @cpm, @modules ); 1 };
-    $ok = eval { run( {}, @cpm, '--resolver', $BACKPAN, @modules ); 1 } if !$ok && $@ =~ m{\bFAIL\ fetch\ };
+    for my $resolver (@RETRIES) {
+        last if $ok || $@ !~ m{\bFAIL\ fetch\ };
+        $ok = eval { run( {}, @cpm, '--resolver', $resolver, @modules ); 1 };
+    }
     umask $umask;
     die $@ if !$ok;
     return;
