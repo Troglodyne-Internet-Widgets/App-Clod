@@ -1,0 +1,12 @@
+{
+   "task": "harness_fix",
+   "state": "finished",
+   "result": {
+      "pr": 101,
+      "branch": "clod/2-harness",
+      "changes": [
+         "- `CriticProfile`: replace `.perlcriticrc`",
+         "- `DistIni`: replace `dist.ini`"
+      ]
+   }
+}

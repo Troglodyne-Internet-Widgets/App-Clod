@@ -7,14 +7,19 @@ no autovivification;
 use warnings FATAL => 'all';
 use re '/aasx';
 
-use Config     ();
-use File::Temp ();
-use Mojo::File ();
-use Mojo::JSON ();
+use Config           ();
+use Cpanel::JSON::XS ();
+use File::Temp       ();
+use List::Util       ();
+use Mojo::Date       ();
+use Mojo::File       ();
+use Mojo::JSON       ();
+use Mojo::Util       ();
 
-use App::Clod        ();
-use App::Clod::Deps  ();
-use App::Clod::Spoke ();
+use App::Clod           ();
+use App::Clod::Deps     ();
+use App::Clod::Evidence ();
+use App::Clod::Spoke    ();
 
 # podman, found on the PATH.  A test points it at a fake.  This is the CLI and
 # not the REST API, because the API needs a podman service running as the
@@ -29,6 +34,18 @@ our $TIMEOUT = 1800;
 
 # Seconds that the jobs of a fixture may take, from the first to the last.
 our $JOB_TIMEOUT = 3600;
+
+# The keys of clod.conf that a fixture keeps: what decides what a job does,
+# and no secret, and no path or URL of the host.
+our @FIXTURE_KEYS = qw{spokes spoke_orgs tool_spokes authorized_users owners follow_up_max create_repos harness system_prompts spoke_prompt};
+
+# The notes that the worker writes about one run of a job, which a fixture
+# drops.  The other notes are what a retry of the job resumes from.
+our @RUN_NOTES = qw{minion_pid progress log outage};
+
+# The encoder of the files of a fixture.  It has no utf8, because the
+# transcripts are the bytes of their files, and it keeps them as they are.
+my $JSON = Cpanel::JSON::XS->new->canonical->pretty;
 
 # Waits until systemd in the container runs.  A command run before systemd has
 # made its socket cannot connect to the bus, and does not wait.
@@ -45,6 +62,8 @@ our @AS_WORKER = (
 # write it, and the clod.conf of the image with the config of the fixture.
 my $SETUP = <<'EOF';
 cp -R /fixture /opt/replica/fixture
+mkdir -p /opt/replica/fixture/remote
+cp -R /remote/. /opt/replica/fixture/remote/
 chown -R clod:clod-agent /opt/replica/fixture
 chmod -R u+rwX,g+rwX,o-rwx /opt/replica/fixture
 find /opt/replica/fixture -type d -exec chmod g+s {} +
@@ -56,17 +75,20 @@ PERL5LIB=/opt/replica/perl5/lib/perl5 /opt/replica/perl/bin/perl -MMojo::File -M
 '
 EOF
 
-# As the worker: queue the job of the fixture, wait until no job is left to
-# run, and print each job as JSON, on the last line.  JOB_TIMEOUT is replaced
-# with $JOB_TIMEOUT, because clod eval keeps its own arguments in @ARGV.
+# As the worker: queue each job of prior in the fixture, then its job, each
+# when no job is left to run, and print each job as JSON, on the last line.
+# JOB_TIMEOUT is replaced with $JOB_TIMEOUT, because clod eval keeps its own
+# arguments in @ARGV.
 my $WAIT = <<'EOF';
 my $job = Mojo::JSON::decode_json( Mojo::File->new(q{/opt/replica/fixture/job.json})->slurp );
 my $minion = app->minion;
-$minion->enqueue( $job->{task}, $job->{args} // [], $job->{options} // {} );
 my $deadline = time + JOB_TIMEOUT;
-while ( $minion->stats->{active_jobs} + $minion->stats->{inactive_jobs} ) {
-    die "The jobs did not finish in JOB_TIMEOUT seconds\n" if time > $deadline;
-    sleep 1;
+for my $next ( @{ $job->{prior} // [] }, $job ) {
+    $minion->enqueue( $next->{task}, $next->{args} // [], $next->{options} // {} );
+    while ( $minion->stats->{active_jobs} + $minion->stats->{inactive_jobs} ) {
+        die "The jobs did not finish in JOB_TIMEOUT seconds\n" if time > $deadline;
+        sleep 1;
+    }
 }
 my $jobs = $minion->jobs;
 my @all;
@@ -117,8 +139,14 @@ container.  The fixture holds:
 =item F<job.json>
 
 C<task>, C<args> and C<options>, as L<Minion/enqueue> takes them, and
-C<config>, the keys of F<clod.conf> to replace, such as C<spokes>.
-
+C<config>, the keys of F<clod.conf> to replace, such as C<spokes>.  It can
+also have C<repos>, as L</pinned> takes them, for the repositories to clone
+from their hosts before the container starts, and C<prior>, a list of jobs,
+each with C<task>, C<args> and C<options>.  Each job of C<prior> runs, with
+each job that it queues, until no job is left to run, in order, before the
+job of the fixture.  So C<prior> makes the state of the host that the job
+met, such as a directory that an earlier job made.  L</fixture> writes
+all but C<prior>.
 =item F<github.json>
 
 The state of L<Test::Clod::FakeGitHub>, which answers at the C<github_api>
@@ -132,16 +160,18 @@ its C<FAKE_CLAUDE_SCRIPT> says.
 =item F<remote>
 
 The bare repositories that the C<github_web> of the replica names, as
-F<Owner/Name.git>.
+F<Owner/Name.git>.  The clones of C<repos> go beside them, and replace one
+of the same name.
 
 =back
 
 The container has no network but its own loopback, so the job reaches no
 host but the fakes.  Returns a hash: C<jobs>, the info of each job, the
-first first, as L<Minion::Job/info> gives it; and C<calls>, each call to the
-fake GitHub that changed something, as C<[ $what, $path, $json ]>.  Dies as
-L<App::Clod::Deps/run> dies when podman fails, and when the jobs do not
-finish in C<$JOB_TIMEOUT> seconds.
+first first, as L<Minion::Job/info> gives it; C<calls>, each call to the
+fake GitHub that changed something, as C<[ $what, $path, $json ]>; and
+C<repos>, the commit of each clone of C<repos>, as L</pinned> returns them.
+Dies as L</pinned> dies, as L<App::Clod::Deps/run> dies when podman fails,
+and when the jobs do not finish in C<$JOB_TIMEOUT> seconds.
 
     my $replay = App::Clod::Replica::run('t/data/jobs/harness_fix');
     say $_->{state} for @{ $replay->{jobs} };
@@ -151,10 +181,13 @@ finish in C<$JOB_TIMEOUT> seconds.
 sub run ($fixture) {
     $fixture = Mojo::File->new($fixture)->to_abs;
     die "There is no job in $fixture\n" if !-e "$fixture/job.json";
+    my $job    = Mojo::JSON::decode_json( $fixture->child('job.json')->slurp );
+    my $remote = File::Temp->newdir;
+    my $repos  = pinned( "$remote", $job->{repos} // {} );
     my $perl   = $Config::Config{prefix};
     my $name   = "clod-replica-run-$$";
     my $podman = sub ( $timeout, @cmd ) { App::Clod::Deps::run( { merge => 1, timeout => $timeout }, @PODMAN, @cmd ) };
-    $podman->( 300, qw{run --detach --systemd=always --network none --name}, $name, '--volume', "$perl:$perl:ro", '--volume', "$fixture:/fixture:ro", $IMAGE );
+    $podman->( 300, qw{run --detach --systemd=always --network none --name}, $name, '--volume', "$perl:$perl:ro", '--volume', "$fixture:/fixture:ro", '--volume', "$remote:/remote:ro", $IMAGE );
     my $result = eval {
         $podman->( 300, 'exec', $name, @RUNNING );
         $podman->( 300, 'exec', $name, qw{sh -ec}, $SETUP );
@@ -162,12 +195,150 @@ sub run ($fixture) {
         my $out   = $podman->( $JOB_TIMEOUT + 300, 'exec', $name, @AS_WORKER, qw{/opt/replica/perl/bin/perl -Ilib script/clod eval}, $WAIT =~ s{JOB_TIMEOUT}{$JOB_TIMEOUT}gr );
         my $last  = ( split m{\n}, $out )[-1]                                                          // q{};
         my $calls = eval { $podman->( 300, 'exec', $name, qw{cat /opt/replica/fixture/calls.jsonl} ) } // q{};
-        { jobs => Mojo::JSON::decode_json($last), calls => Mojo::JSON::decode_json( '[' . join( q{,}, split m{\n}, $calls ) . ']' ) };
+        { jobs => Mojo::JSON::decode_json($last), calls => Mojo::JSON::decode_json( '[' . join( q{,}, split m{\n}, $calls ) . ']' ), repos => $repos };
     };
     my $error = $@;
     $podman->( 300, 'rm', '--force', $name );
     die $error if !$result;
     return $result;
+}
+
+=func pinned
+
+C<($remote, \%repos)>.  Clones each repository of C<%repos> from its host,
+bare, into F<$remote/Owner/Name.git>, and points C<main>, which the fake
+GitHub names as the default branch, and C<HEAD> at one commit of it.  Each
+key of C<%repos> is C<Owner/Name>, and each value a hash: C<url>, what to
+clone; and C<commit>, the commit to pin, or C<before>, a time that
+C<git rev-list --before> takes, for the last commit of the default branch
+before it.
+
+Returns HashRef[Str]: the commit of each repository.  Dies when a
+repository has no commit before C<before>, or names neither key, and as
+L<App::Clod::Deps/run> dies when git fails.
+
+    my $commits = App::Clod::Replica::pinned( $remote, { 'Owner/Name' => { url => $url, before => '2026-12-17T22:57:28Z' } } );
+
+=cut
+
+sub pinned ( $remote, $repos ) {
+    my %commit;
+    for my $repo ( sort keys %$repos ) {
+        my %want = %{ $repos->{$repo} };
+        my $bare = "$remote/$repo.git";
+        App::Clod::Deps::run( { merge => 1, timeout => $TIMEOUT }, qw{git clone --quiet --bare}, $want{url}, $bare );
+        my $git = sub (@args) { App::Clod::Deps::run( {}, qw{git -C}, $bare, @args ) };
+        my $sha = $want{commit} // $git->( qw{rev-list -1}, '--before=' . ( $want{before} // die "$repo names no commit and no time\n" ), 'HEAD' );
+        chomp $sha;
+        die "$repo has no commit before $want{before}\n" if $sha eq q{};
+        $git->( qw{update-ref refs/heads/main}, $sha );
+        $git->(qw{symbolic-ref HEAD refs/heads/main});
+        $commit{$repo} = $sha;
+    }
+    return \%commit;
+}
+
+=func fixture
+
+C<($minion, $config, $id)>.  The files of a fixture of the job C<$id>, for
+L</run>, so that the replica runs the job as a retry of it starts.
+F<job.json> has:
+
+=over
+
+=item C<task> and C<args>
+
+Those of the job.
+
+=item C<options>
+
+C<notes>, the notes of the job but C<@RUN_NOTES>.
+
+=item C<config>
+
+The keys C<@FIXTURE_KEYS> of C<$config>.  C<harness> loses C<standards> when
+it is the clone of C<plugin_repo> from C<github_web>, so that the replica
+clones it from the fake.
+
+=item C<repos>
+
+For L</pinned>: the repository of the job, from its notes or its first
+argument, each of C<tool_spokes>, and C<plugin_repo> when C<harness> lost
+C<standards>.  Each is the clone from C<github_web>, at the last commit
+before the job was created.
+
+=item C<original>
+
+The C<id>, C<state> and C<result> of the job.
+
+=back
+
+F<claude.json> has one run of F<t/bin/fake-claude> for each transcript of
+the last attempt, as L<App::Clod::Evidence/runs> gives them: C<stream>, its
+events, and C<commit> when a call of Bash in it ran C<git commit>.  The fake
+makes no other change of the run, so a run that changed files needs them
+added by hand.  F<github.json> is an empty state.
+
+Returns HashRef[Str]: the name of each file, and its bytes.  Dies when there
+is no job C<$id>.
+
+    my $files = App::Clod::Replica::fixture( app->minion, app->clod_config, 86313 );
+
+=cut
+
+sub fixture ( $minion, $config, $id ) {
+    my $job   = $minion->job($id) // die "There is no job $id\n";
+    my $info  = $job->info;
+    my %notes = %{ $info->{notes} // {} };
+    delete @notes{@RUN_NOTES};
+    my %keep      = map { $_ => $config->{$_} } grep { defined $config->{$_} } @FIXTURE_KEYS;
+    my %harness   = %{ $config->{harness}                  // {} };
+    my $own_clone = ( ( $harness{standards} // {} )->{git} // q{} ) eq "$config->{github_web}/" . ( $harness{plugin_repo} // q{} ) . '.git';
+    delete $harness{standards} if $own_clone;
+    $keep{harness} = \%harness if %harness;
+    my $arg    = ( grep { ref $_ eq 'HASH' } @{ $info->{args} } )[0] // {};
+    my $before = Mojo::Date->new( $info->{created} )->to_datetime;
+    my @named  = ( $notes{repo}, $arg->{repo}, ( $arg->{item} // {} )->{repo}, @{ $config->{tool_spokes} // [] }, $own_clone ? $harness{plugin_repo} : () );
+    my @repos  = List::Util::uniq( grep { defined } @named );
+    my %job    = (
+        task     => $info->{task},
+        args     => $info->{args},
+        options  => { notes => \%notes },
+        config   => \%keep,
+        repos    => { map { $_ => { url => "$config->{github_web}/$_.git", before => $before } } @repos },
+        original => { map { $_ => $info->{$_} } qw{id state result} },
+    );
+    my $runs = App::Clod::Evidence->new( root => $config->{evidence}, job => $id, attempt => $info->{retries} )->runs;
+    return {
+        'job.json'    => Mojo::Util::encode( 'UTF-8', $JSON->encode( \%job ) ),
+        'claude.json' => $JSON->encode( [ map { scripted_run($_) } @$runs ] ),
+        'github.json' => "{}\n",
+    };
+}
+
+=func scripted_run
+
+C<(\@transcript)>.  One run of F<t/bin/fake-claude> for one transcript of
+L<App::Clod::Evidence/runs>, as L</fixture> describes it.
+
+Returns HashRef: C<stream>, and C<commit> when the run committed.
+
+    my $run = App::Clod::Replica::scripted_run($transcript);
+
+=cut
+
+sub scripted_run ($transcript) {
+    my ( undef, @lines ) = @$transcript;
+    my @stream = map { $_->{event} } @lines;
+    my %run    = ( stream => \@stream );
+    for my $event (@stream) {
+        my $content = ( $event->{message} // {} )->{content};
+        next if ref $content ne 'ARRAY';
+        for my $part ( grep { ref $_ eq 'HASH' && ( $_->{type} // q{} ) eq 'tool_use' && ( $_->{name} // q{} ) eq 'Bash' } @$content ) {
+            $run{commit} = 1 if index( ( $part->{input} // {} )->{command} // q{}, 'git commit' ) >= 0;
+        }
+    }
+    return \%run;
 }
 
 1;
