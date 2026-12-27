@@ -4,24 +4,36 @@ use warnings FATAL => 'all';
 use re '/aasx';
 
 # PODNAME: clod-replica
-# ABSTRACT: Build the image of a replica of the bot
+# ABSTRACT: Build the image of a replica of the bot, and run a job in it
 
+use Mojo::JSON         ();
 use App::Clod::Replica ();
 
 my $what = shift // q{};
-die "Usage: clod-replica build\n" if $what ne 'build';
-print App::Clod::Replica::build() or die "Cannot print: $!\n";
+if ( $what eq 'build' ) {
+    print App::Clod::Replica::build() or die "Cannot print: $!\n";
+}
+elsif ( $what eq 'run' && @ARGV == 1 ) {
+    print Mojo::JSON::encode_json( App::Clod::Replica::run( $ARGV[0] ) ), "\n" or die "Cannot print: $!\n";
+}
+else {
+    die "Usage: clod-replica build\n       clod-replica run FIXTURE\n";
+}
 
 __END__
 
 =head1 SYNOPSIS
 
     clod-replica build
+    clod-replica run FIXTURE
 
 =head1 DESCRIPTION
 
-Builds the image of L<App::Clod::Replica> from the checkout that this script
-is in, and prints what podman printed.  It reads no F<clod.conf>, so the
-agent can run it in its own clone.
+C<build> builds the image of L<App::Clod::Replica> from the checkout that this
+script is in, and prints what podman printed.  It reads no F<clod.conf>, so
+the agent can run it in its own clone.
+
+C<run> runs the job of the fixture directory C<FIXTURE> in a container of that
+image, and prints what L<App::Clod::Replica/run> returns, as JSON.
 
 =cut

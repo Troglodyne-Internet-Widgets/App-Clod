@@ -9,9 +9,12 @@ use FindBin::libs;
 use Config     ();
 use File::Temp ();
 use Mojo::File ();
+use Mojo::JSON ();
+use Mojo::Util ();
 
 use App::Clod::Deps ();
 use App::Clod::Replica();
+use Test::Clod::FakeGitHub ();
 
 my $tmp = File::Temp->newdir;
 
@@ -60,11 +63,44 @@ subtest 'build' => sub {
     is( $context->child( 'App-Clod', 'committed' )->slurp, "in the worktree\n", 'a worktree of a checkout gives a clone on the branch of the worktree' );
 
     my $names = $context->list->map('basename');
-    is( $names->sort->to_array, [qw{Containerfile clod-worker.service clod.conf clod.sudoers}], 'beside each file of share/replica' );
+    is( $names->sort->to_array, [qw{Containerfile clod-fake-github.service clod-worker.service clod.conf clod.sudoers fake-claude}], 'beside each file of share/replica' );
 
     like( dies { App::Clod::Replica::build(undef) }, qr{\AThere\ is\ no\ checkout\ to\ build\ the\ replica\ from\n\z}, 'it dies with no checkout' );
     $podman->spew("#!/bin/sh\necho no space >&2\nexit 1\n");
     like( dies { App::Clod::Replica::build($checkout) }, qr{podman\ build\ .*:\ no\ space}, 'and with what podman said when it fails' );
+};
+
+subtest 'run' => sub {
+    my $fixture = Mojo::File->new( "$tmp", 'fixture' )->make_path;
+    like( dies { App::Clod::Replica::run("$fixture") }, qr{\AThere\ is\ no\ job\ in\ }, 'it dies on a fixture with no job' );
+    $fixture->child('job.json')->spew('{"task":"spoke_fix","args":[{}]}');
+
+    # A podman that records each command, and answers the eval of the jobs and the cat of the calls.
+    my $log    = Mojo::File->new( "$tmp", 'podman-run.log' );
+    my $podman = Mojo::File->new( "$tmp", 'podman-run' );
+    $podman->spew(<<~"EOF")->chmod( oct '0755' );
+        #!/bin/sh
+        echo "\$1 \$3" >> '$log'
+        case "\$*" in
+          *"clod eval"*) [ -e '$tmp/eval-fails' ] && { echo no worker >&2; exit 1; }; echo warming up; echo '[{"task":"spoke_fix","state":"finished"}]' ;;
+          *calls.jsonl*) echo '["pull","/repos/O/N/pulls",{"title":"t"}]' ;;
+        esac
+        EOF
+    local @App::Clod::Replica::PODMAN = ("$podman");
+
+    is(
+        App::Clod::Replica::run("$fixture"),
+        { jobs => [ { task => 'spoke_fix', state => 'finished' } ], calls => [ [ 'pull', '/repos/O/N/pulls', { title => 't' } ] ] },
+        'it returns the jobs from the last line of the eval, and each call that the fake GitHub recorded'
+    );
+    my @seen = split m{\n}, $log->slurp;
+    like( $seen[0],  qr{\Arun\ --systemd=always},     'it starts a container' );
+    like( $seen[-1], qr{\Arm\ clod-replica-run-$$\z}, 'and removes it at the end' );
+
+    $log->remove;
+    Mojo::File->new( "$tmp", 'eval-fails' )->touch;
+    like( dies { App::Clod::Replica::run("$fixture") }, qr{no\ worker}, 'it dies with what podman said when the job cannot run' );
+    like( ( split m{\n}, $log->slurp )[-1],             qr{\Arm\ },     'and still removes the container' );
 };
 
 # The image itself, built and run with rootless podman.
@@ -83,16 +119,12 @@ subtest 'the replica' => sub {
 
     # A command as the worker unit runs: its account, umask and environment.
     my $as_worker = sub (@cmd) {
-        $exec->(
-            qw{systemd-run --pipe --wait --quiet -p User=clod -p UMask=0007 -p WorkingDirectory=/opt/replica/App-Clod},
-            map( { ( '-E', $_ ) } qw{CLOD_CONFIG=/opt/replica/clod.conf HOME=/opt/replica PERL5LIB=/opt/replica/perl5/lib/perl5 PATH=/opt/replica/perl5/bin:/opt/replica/perl/bin:/usr/bin:/bin} ),
-            @cmd
-        );
+        $exec->( @App::Clod::Replica::AS_WORKER, @cmd );
     };
 
     # In an eval, so that the container goes whatever an assertion dies of.
     my $ok = eval {
-        is( $exec->(qw{systemctl is-system-running --wait}), 'running', 'systemd runs, with no unit that failed' );
+        is( $exec->(@App::Clod::Replica::RUNNING), 'running', 'systemd runs, with no unit that failed' );
         $exec->(qw{systemctl start clod-worker});
         is( $exec->(qw{systemctl is-active clod-worker}),                                 'active',                     'the worker unit starts' );
         is( $exec->( qw{stat -c}, '%a %U:%G', '/opt/replica/workspace' ),                 '3770 clod:clod-agent',       'the workspace has the mode and the group of the host' );
@@ -108,6 +140,28 @@ subtest 'the replica' => sub {
     my $error = $@;
     $run->( 'rm', '--force', $name );
     die $error if !$ok;
+};
+
+# A job end to end in the image, with the fakes: a fix that commits, and so
+# pushes a branch and opens a pull request.
+subtest 'a job in the replica' => sub {
+    skip_all 'AUTHOR_TESTING builds the image and runs a job in it' if !$ENV{AUTHOR_TESTING};
+    App::Clod::Replica::build();
+    my $fixture = Mojo::File->new( "$tmp", 'spoke_fix' )->make_path;
+    Test::Clod::FakeGitHub::seed( $fixture->child('remote')->to_string, 'Replica-Org/replica', 'CLAUDE.md', "# CLAUDE.md\n\nThe spoke of the replica.\n" );
+    $fixture->child('seed')->remove_tree;
+    my %item = ( repo => 'Replica-Org/replica', number => 7, kind => 'fix', is_pr => 0, title => 'Fix the thing!', requester => 'trusted' );
+    $fixture->child('job.json')->spew( Mojo::JSON::encode_json( { task => 'spoke_fix', args => [ { item => \%item, repo => 'Replica-Org/replica', instructions => 'do it' } ], config => { authorized_users => ['trusted'], owners => ['Replica-Org'] } } ) );
+    $fixture->child('github.json')->spew('{}');
+    my $answer = { type => 'result', is_error => Mojo::JSON::false, structured_output => { title => 'A title', summary => 'What changed.' }, total_cost_usd => 0.5, usage => {} };
+    $fixture->child('claude.json')->spew( Mojo::JSON::encode_json( [ { stream => [$answer], commit => 1 } ] ) );
+
+    my $replay = App::Clod::Replica::run("$fixture");
+    my ($job) = @{ $replay->{jobs} };
+    is( [ @{$job}{qw{task state}} ], [qw{spoke_fix finished}], 'the fix finishes in the replica' ) or diag Mojo::Util::dumper $replay;
+    like( $job->{result}, { pr => 101, commits => 1, branch => qr{\Aclod/\d+-fix-the-thing\z} }, 'with the branch, the commit and the pull request' );
+    my ($pull) = grep { $_->[0] eq 'pull' } @{ $replay->{calls} };
+    is( $pull->[2]{title}, 'A title', 'which it opened on the fake GitHub, with the title from the run of claude' );
 };
 
 done_testing;

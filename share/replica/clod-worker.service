@@ -1,5 +1,6 @@
 # The worker unit of the clod recipe of trog-provisioner, with the paths of
-# the replica and no EnvironmentFile, because the replica has no token.
+# the replica and no EnvironmentFile, because the replica has no token.  The
+# GH_TOKEN that the bot demands is a placeholder, which only the fake GitHub takes.
 [Unit]
 Description=App::Clod worker (replica)
 
@@ -10,6 +11,7 @@ Group=clod
 WorkingDirectory=/opt/replica/App-Clod
 Environment=CLOD_CONFIG=/opt/replica/clod.conf
 Environment=HOME=/opt/replica
+Environment=GH_TOKEN=replica-placeholder
 UMask=0007
 Environment=MOJO_MODE=production
 Environment=PERL5LIB=/opt/replica/perl5/lib/perl5
