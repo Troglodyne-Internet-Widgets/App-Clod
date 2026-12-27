@@ -6,13 +6,14 @@ use re '/aasx';
 use Test2::V0;
 use Test2::Plugin::NoWarnings;
 use FindBin::libs;
-use Config     ();
-use FindBin    ();
-use File::Temp ();
-use Mojo::File ();
-use Mojo::JSON ();
-use Minion     ();
-use Mojo::Util ();
+use Config           ();
+use FindBin          ();
+use File::Temp       ();
+use Mojo::File       ();
+use Mojo::JSON       ();
+use Minion           ();
+use Mojo::Util       ();
+use Test::MockModule ();
 
 use App::Clod::Deps     ();
 use App::Clod::Evidence ();
@@ -246,16 +247,47 @@ subtest 'a job in the replica' => sub {
     is( $pull->[2]{title}, 'A title', 'which it opened on the fake GitHub, with the title from the run of claude' );
 };
 
+subtest 'replays' => sub {
+    my $checkout = Mojo::File->new( "$tmp", 'replays-checkout' )->make_path;
+    is( App::Clod::Replica::replays($checkout)->to_array, [], 'a checkout with no t/data/replays has no replay' );
+    my $dir = $checkout->child(qw{t data replays})->make_path;
+    $dir->child('second')->make_path;
+    $dir->child('first')->make_path;
+    $dir->child('README')->spew("not a fixture\n");
+    is( App::Clod::Replica::replays($checkout)->map('basename')->to_array, [qw{first second}], 'each directory there is a replay, by name, and a file is not' );
+    like( dies { App::Clod::Replica::replays(undef) }, qr{\AThere\ is\ no\ checkout\ to\ find\ the\ replays\ in\n\z}, 'it dies with no checkout' );
+};
+
+subtest 'replay' => sub {
+    my $fixture = Mojo::File->new( "$tmp", 'replay-fixture' )->make_path;
+    my $mock    = Test::MockModule->new('App::Clod::Replica')->redefine(
+        run => sub ($dir) {
+            is( $dir, "$fixture", 'it runs the fixture' );
+            return { jobs => [ { task => 'spoke_fix', state => 'finished' }, { task => 'harness_fix', state => 'finished', result => { pr => 101, extra => 1 } } ], calls => [], repos => {} };
+        }
+    );
+    $fixture->child('expect.json')->spew('{"task":"harness_fix","result":{"pr":101}}');
+    my $replay = App::Clod::Replica::replay("$fixture");
+    is( $replay->{differences}, undef, 'the last job matches when it has each key of expect.json, and more' );
+    is( $replay->{calls},       [],    'and it returns what run returned' );
+    $fixture->child('expect.json')->spew('{"task":"harness_fix","state":"failed","result":{"pr":101}}');
+    like( App::Clod::Replica::replay("$fixture")->{differences}, qr{\{state\} .* finished .* failed}, 'a value that differs is in the table of differences, with the two values' );
+    $fixture->child('expect.json')->spew('{"task":"spoke_fix"}');
+    ok( defined App::Clod::Replica::replay("$fixture")->{differences}, 'only the last job is compared' );
+    $fixture->child('expect.json')->remove;
+    like( dies { App::Clod::Replica::replay("$fixture") }, qr{expect\.json}, 'it dies when there is no expect.json' );
+};
+
 # Each fixture of t/data/replays, a job of the bot that failed, run again in
 # the image.  Its expect.json is what the last job of the replay must match.
 subtest 'the replays' => sub {
     skip_all 'AUTHOR_TESTING builds the image and replays each fixture in it' if !$ENV{AUTHOR_TESTING};
     App::Clod::Replica::build();
-    my $replays = Mojo::File->new( $FindBin::Bin, 'data', 'replays' )->list( { dir => 1 } );
-    for my $fixture ( $replays->grep( sub { -d $_ } )->each ) {
-        my $expect = Mojo::JSON::decode_json( $fixture->child('expect.json')->slurp );
-        my $replay = App::Clod::Replica::run("$fixture");
-        like( $replay->{jobs}[-1], $expect, $fixture->basename . ' replays as expect.json says' ) or diag Mojo::Util::dumper( $replay->{jobs} );
+    my $replays = App::Clod::Replica::replays( Mojo::File->new($FindBin::Bin)->dirname );
+    ok( $replays->size, 'there is a fixture to replay' );
+    for my $fixture ( $replays->each ) {
+        my $replay = App::Clod::Replica::replay("$fixture");
+        is( $replay->{differences}, undef, $fixture->basename . ' replays as expect.json says' ) or diag $replay->{differences}, Mojo::Util::dumper( $replay->{jobs} );
     }
 };
 

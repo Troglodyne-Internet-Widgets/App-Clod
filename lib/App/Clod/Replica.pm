@@ -11,10 +11,12 @@ use Config           ();
 use Cpanel::JSON::XS ();
 use File::Temp       ();
 use List::Util       ();
+use Mojo::Collection ();
 use Mojo::Date       ();
 use Mojo::File       ();
 use Mojo::JSON       ();
 use Mojo::Util       ();
+use Test2::Compare   ();
 
 use App::Clod           ();
 use App::Clod::Deps     ();
@@ -201,6 +203,49 @@ sub run ($fixture) {
     $podman->( 300, 'rm', '--force', $name );
     die $error if !$result;
     return $result;
+}
+
+=func replays
+
+C<($checkout)>.  The fixtures in F<t/data/replays> of the git checkout
+C<$checkout>, default L<App::Clod/checkout>.  Each fixture is a job of the bot
+that failed, for L</replay>.
+
+Returns a L<Mojo::Collection> of L<Mojo::File>, the directories, by name.  It
+is empty when there is no such directory.  Dies when there is no checkout.
+
+    say for App::Clod::Replica::replays()->each;
+
+=cut
+
+sub replays ( $checkout = App::Clod::checkout() ) {
+    die "There is no checkout to find the replays in\n" if !defined $checkout;
+    my $dir = Mojo::File->new( "$checkout", qw{t data replays} );
+    return Mojo::Collection->new if !-d $dir;
+    return $dir->list( { dir => 1 } )->grep( sub { -d $_ } );
+}
+
+=func replay
+
+C<($fixture)>.  Runs the job of the fixture C<$fixture> as L</run> does, and
+compares the last job with F<expect.json> of the fixture, as C<like> of
+L<Test2::V0> compares.  So each key of F<expect.json> must be in the job, with
+the same value, and the job can have more keys.
+
+Returns the hash of L</run>, with C<differences>: Str, a table of each value
+that does not match, or undef when the job matches.  Dies as L</run> dies, and
+when F<expect.json> cannot be read.
+
+    my $replay = App::Clod::Replica::replay('t/data/replays/harness_fix');
+    print $replay->{differences} // "ok\n";
+
+=cut
+
+sub replay ($fixture) {
+    my $expect = Mojo::JSON::decode_json( Mojo::File->new( $fixture, 'expect.json' )->slurp );
+    my $replay = run($fixture);
+    my $delta  = Test2::Compare::compare( $replay->{jobs}[-1], $expect, \&Test2::Compare::relaxed_convert );
+    return { %$replay, differences => $delta ? $delta->diag->as_string : undef };
 }
 
 =func pinned

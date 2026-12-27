@@ -92,6 +92,33 @@ If a commit runs every test but does not touch everything, the map probably
 needs a rule.  Add the rule in the same change, and name the tests that read
 the file.
 
+## Replay the jobs that failed
+
+`t/data/replays` holds jobs of the bot that failed, one fixture in each
+directory.  `perldoc App::Clod::Replica` says what a fixture holds.  If your
+change touches a task, a prompt, `share/replica` or the account of the agent,
+commit it, and then run this from the top of the checkout:
+
+```
+perl -Ilib script/clod-replica replay
+```
+
+The command builds the image of the replica from what the checkout committed.
+So a change that you did not commit is not in the replay.  Then it runs each
+fixture in a container, and prints `ok` or `not ok` for each, with a table
+of the differences after `not ok`.  It needs rootless podman, and it takes
+minutes.  `AUTHOR_TESTING=1 prove -lv t/App-Clod-Replica.t` runs the same
+replays as a test.
+
+If a job of the bot fails because of a bug here, add a fixture of that job in
+the same change as the fix:
+
+1. On the host of the bot, run `clod fixture JOB DIR` as the worker.
+2. Put the directory in `t/data/replays/NAME`.
+3. Write `expect.json` beside its files, with the keys of the job that the fix
+   must give, such as `state` and `result`.
+4. Make sure that the replay fails without the fix.
+
 ## When something is slow
 
 Use `perl-slop:profiling-perl`.  Measure before you conclude anything, and
