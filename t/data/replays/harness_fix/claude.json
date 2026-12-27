@@ -1,0 +1,16 @@
+[
+   {
+      "stream": [
+         {
+            "type": "result",
+            "is_error": false,
+            "structured_output": {
+               "title": "No change",
+               "summary": "The run of the spoke changed nothing."
+            },
+            "total_cost_usd": 0,
+            "usage": {}
+         }
+      ]
+   }
+]

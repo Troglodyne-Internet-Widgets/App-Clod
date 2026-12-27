@@ -26,6 +26,11 @@ RUN groupadd --system clod-agent \
  && install -d -o clod -g clod-agent -m 2750 /opt/replica/agent-perl5 \
  && ln -s "$PERL_PREFIX" /opt/replica/perl
 
+# A spoke can name a repository by its URL on GitHub, as .conformance.yml
+# names its standards, and the container reaches no host.  So git takes each
+# such URL from the remote of the fixture, which has the clones of its repos.
+RUN git config --system url.file:///opt/replica/fixture/remote/.insteadOf https://github.com/
+
 COPY --chown=root:root --chmod=0440 clod.sudoers /etc/sudoers.d/clod
 COPY --chown=root:root --chmod=0644 clod-worker.service /etc/systemd/system/clod-worker.service
 COPY --chown=root:root --chmod=0644 clod-fake-github.service /etc/systemd/system/clod-fake-github.service
@@ -33,11 +38,15 @@ COPY --chown=root:root --chmod=0755 fake-claude /opt/replica/fake-claude
 COPY --chown=clod:clod --chmod=0640 clod.conf /opt/replica/clod.conf
 COPY --chown=clod:clod App-Clod /opt/replica/App-Clod
 
-# What the checkout needs and the perl of the host lacks, into the local lib.
+# What the checkout needs and the perl of the host lacks, into the local lib,
+# and the programs of share/agent-bin into the agent lib, as clod deps install
+# puts them there on the host.
 RUN cd /opt/replica/App-Clod \
  && setpriv --reuid clod --regid clod --init-groups env HOME=/opt/replica PATH=/opt/replica/perl/bin:/usr/bin:/bin \
       /opt/replica/perl/bin/perl -Ilib -MApp::Clod::Deps \
       -e 'print map { "installed $_\n" } App::Clod::Deps::install_needed( q{/opt/replica/perl5}, q{/opt/replica/App-Clod} )' \
+ && setpriv --reuid clod --regid clod-agent --init-groups env HOME=/opt/replica PERL5LIB=/opt/replica/perl5/lib/perl5 \
+      /opt/replica/perl/bin/perl -Ilib -MApp::Clod -MApp::Clod::Deps -e 'App::Clod::Deps::install_programs( q{/opt/replica/agent-perl5} )' \
  && cp -a /opt/replica/perl5 /opt/replica/fake-perl5 \
  && chown -R root:root /opt/replica/fake-perl5 \
  && chmod -R a+rX,go-w /opt/replica/fake-perl5

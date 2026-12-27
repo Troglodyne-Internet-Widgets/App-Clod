@@ -7,12 +7,15 @@ use Test2::V0;
 use Test2::Plugin::NoWarnings;
 use FindBin::libs;
 use Config     ();
+use FindBin    ();
 use File::Temp ();
 use Mojo::File ();
 use Mojo::JSON ();
+use Minion     ();
 use Mojo::Util ();
 
-use App::Clod::Deps ();
+use App::Clod::Deps     ();
+use App::Clod::Evidence ();
 use App::Clod::Replica();
 use Test::Clod::FakeGitHub ();
 
@@ -90,7 +93,7 @@ subtest 'run' => sub {
 
     is(
         App::Clod::Replica::run("$fixture"),
-        { jobs => [ { task => 'spoke_fix', state => 'finished' } ], calls => [ [ 'pull', '/repos/O/N/pulls', { title => 't' } ] ] },
+        { jobs => [ { task => 'spoke_fix', state => 'finished' } ], calls => [ [ 'pull', '/repos/O/N/pulls', { title => 't' } ] ], repos => {} },
         'it returns the jobs from the last line of the eval, and each call that the fake GitHub recorded'
     );
     my @seen = split m{\n}, $log->slurp;
@@ -101,6 +104,85 @@ subtest 'run' => sub {
     Mojo::File->new( "$tmp", 'eval-fails' )->touch;
     like( dies { App::Clod::Replica::run("$fixture") }, qr{no\ worker}, 'it dies with what podman said when the job cannot run' );
     like( ( split m{\n}, $log->slurp )[-1],             qr{\Arm\ },     'and still removes the container' );
+};
+
+subtest 'pinned' => sub {
+    my $upstream = Mojo::File->new( "$tmp", 'upstream' );
+    Test::Clod::FakeGitHub::seed( "$upstream", 'Test-Org/one', 'README', "one\n" );
+    my $seed  = Mojo::File->new( "$tmp", qw{seed Test-Org one} );
+    my $first = Test::Clod::FakeGitHub::git( q{-C}, "$seed", qw{rev-parse HEAD} );
+    chomp $first;
+    $seed->child('README')->spew("two\n");
+    App::Clod::Deps::run( { env => { %ENV, GIT_COMMITTER_DATE => '2090-01-01T00:00:00Z' } }, qw{git -C}, "$seed", qw{-c user.name=t -c user.email=t@test.test commit --quiet -am two} );
+    Test::Clod::FakeGitHub::git( q{-C}, "$seed", qw{push --quiet}, "$upstream/Test-Org/one.git", 'main' );
+    my $url = "file://$upstream/Test-Org/one.git";
+
+    my $remote = File::Temp->newdir;
+    my $head   = App::Clod::Replica::pinned( "$remote", { 'Test-Org/one' => { url => $url, before => '2099-01-01T00:00:00Z' } } );
+    my $last   = Test::Clod::FakeGitHub::git( q{-C}, "$seed", qw{rev-parse HEAD} );
+    chomp $last;
+    is( $head, { 'Test-Org/one' => $last }, 'a time after the last commit pins the last commit' );
+    my $main = Test::Clod::FakeGitHub::git( q{-C}, "$remote/Test-Org/one.git", qw{rev-parse main} );
+    is( $main, "$last\n", 'on main of the bare clone, which the fake GitHub names as the default branch' );
+
+    $remote = File::Temp->newdir;
+    is( App::Clod::Replica::pinned( "$remote", { 'Test-Org/one' => { url => $url, before => '2089-01-01T00:00:00Z' } } ), { 'Test-Org/one' => $first }, 'a time between two commits pins the first' );
+
+    $remote = File::Temp->newdir;
+    is( App::Clod::Replica::pinned( "$remote", { 'Test-Org/one' => { url => $url, commit => $first } } )->{'Test-Org/one'}, $first,   'a commit pins that commit' );
+    is( Test::Clod::FakeGitHub::git( q{-C}, "$remote/Test-Org/one.git", qw{log -1 --format=%s HEAD} ),                      "seed\n", 'and HEAD is that commit' );
+
+    $remote = File::Temp->newdir;
+    like( dies { App::Clod::Replica::pinned( "$remote", { 'Test-Org/one' => { url => $url, before => '2001-01-01T00:00:00Z' } } ) }, qr{\ATest-Org/one\ has\ no\ commit\ before\ 2001},    'a time before the first commit dies' );
+    like( dies { App::Clod::Replica::pinned( "$remote", { 'Test-Org/two' => { url => $url } } ) },                                   qr{\ATest-Org/two\ names\ no\ commit\ and\ no\ time}, 'and so does a repository with neither' );
+};
+
+subtest 'fixture' => sub {
+    my $minion = Minion->new( SQLite => "sqlite:$tmp/minion.db" );
+    my $id     = $minion->enqueue( harness_fix => [ { repo => 'Test-Org/one', by => 'someone' } ], { notes => { issue => { number => 12 }, minion_pid => 4, progress => { events => 3 } } } );
+    my %config = (
+        bot              => 'test-bot',
+        workspace        => '/bogus/workspace',
+        evidence         => "$tmp/evidence",
+        github_web       => 'https://test.test',
+        auth             => { user => 'admin', password_sha256 => 'f' x 64 },
+        secrets          => ['a secret'],
+        authorized_users => ['someone'],
+        tool_spokes      => ['Test-Org/tool'],
+        harness          => { plugin_repo => 'Test-Org/plugin', flavor => 'test-flavor', standards => { git => 'https://test.test/Test-Org/plugin.git', path => 'skills/x' } },
+    );
+    my $evidence = App::Clod::Evidence->new( root => "$tmp/evidence", job => $id, attempt => 0 );
+    my $record   = $evidence->recorder( task => 'harness_fix', dir => '/bogus/work', prompt => 'Fix it.' );
+    $record->( { type => 'assistant', message => { content => [ { type => 'text', text => 'caf' . chr 0xE9 }, { type => 'tool_use', name => 'Bash', input => { command => 'git commit -m done' } } ] } } );
+    $record->( { type => 'result', is_error => Mojo::JSON::false, result => 'Done.' } );
+    $evidence->recorder( task => 'harness_fix', dir => '/bogus/work', prompt => 'Again.' )->( { type => 'result', result => 'No change.' } );
+
+    my $files   = App::Clod::Replica::fixture( $minion, \%config, $id );
+    my $job     = Mojo::JSON::decode_json( $files->{'job.json'} );
+    my $created = Mojo::Date->new( $minion->job($id)->info->{created} )->to_datetime;
+    is( [ @{$job}{qw{task args}} ], [ 'harness_fix', [ { repo => 'Test-Org/one', by => 'someone' } ] ], 'the fixture has the task and the arguments of the job' );
+    is( $job->{options}, { notes => { issue => { number => 12 } } }, 'and the notes that a retry resumes from, without those of the run' );
+    is( $job->{config},  { authorized_users => ['someone'], tool_spokes => ['Test-Org/tool'], harness => { plugin_repo => 'Test-Org/plugin', flavor => 'test-flavor' } }, 'and of the configuration no secret and no path, and no standards that the replica clones from itself' );
+    is(
+        $job->{repos},
+        { map { $_ => { url => "https://test.test/$_.git", before => $created } } qw{Test-Org/one Test-Org/tool Test-Org/plugin} },
+        'it pins the spoke, the tool spokes and the standards at the last commit before the job was created',
+    );
+    is( $job->{original}, { id => $id, state => 'inactive', result => undef }, 'and says what the job was' );
+
+    my $runs = Mojo::JSON::decode_json( $files->{'claude.json'} );
+    is( scalar @$runs,                                    2,                         'claude.json has one run for each transcript' );
+    is( $runs->[0]{commit},                               1,                         'a run that ran git commit commits' );
+    is( $runs->[0]{stream}[0]{message}{content}[0]{text}, 'caf' . chr 0xE9,          'with the events of the transcript, each character as it was' );
+    is( [ map { $_->{stream}[-1]{result} } @$runs ],      [ 'Done.', 'No change.' ], 'in the order that the runs ran' );
+    ok( !exists $runs->[1]{commit}, 'and a run that did not commit does not' );
+    is( $files->{'github.json'}, "{}\n", 'the fake GitHub starts empty' );
+
+    $config{harness}{standards} = { git => 'https://elsewhere.test/standards.git', path => 'x' };
+    $job = Mojo::JSON::decode_json( App::Clod::Replica::fixture( $minion, \%config, $id )->{'job.json'} );
+    is( $job->{config}{harness}{standards}, $config{harness}{standards}, 'standards from elsewhere stay' );
+    ok( !$job->{repos}{'Test-Org/plugin'}, 'and the plugin is not cloned' );
+    like( dies { App::Clod::Replica::fixture( $minion, \%config, $id + 1 ) }, qr{\AThere\ is\ no\ job\ }, 'a job that is not there dies' );
 };
 
 # The image itself, built and run with rootless podman.
@@ -162,6 +244,19 @@ subtest 'a job in the replica' => sub {
     like( $job->{result}, { pr => 101, commits => 1, branch => qr{\Aclod/\d+-fix-the-thing\z} }, 'with the branch, the commit and the pull request' );
     my ($pull) = grep { $_->[0] eq 'pull' } @{ $replay->{calls} };
     is( $pull->[2]{title}, 'A title', 'which it opened on the fake GitHub, with the title from the run of claude' );
+};
+
+# Each fixture of t/data/replays, a job of the bot that failed, run again in
+# the image.  Its expect.json is what the last job of the replay must match.
+subtest 'the replays' => sub {
+    skip_all 'AUTHOR_TESTING builds the image and replays each fixture in it' if !$ENV{AUTHOR_TESTING};
+    App::Clod::Replica::build();
+    my $replays = Mojo::File->new( $FindBin::Bin, 'data', 'replays' )->list( { dir => 1 } );
+    for my $fixture ( $replays->grep( sub { -d $_ } )->each ) {
+        my $expect = Mojo::JSON::decode_json( $fixture->child('expect.json')->slurp );
+        my $replay = App::Clod::Replica::run("$fixture");
+        like( $replay->{jobs}[-1], $expect, $fixture->basename . ' replays as expect.json says' ) or diag Mojo::Util::dumper( $replay->{jobs} );
+    }
 };
 
 done_testing;
