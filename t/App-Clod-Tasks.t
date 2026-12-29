@@ -2262,6 +2262,58 @@ subtest 'a spoke run gets what its spoke needs' => sub {
     $minion->reset( { all => 1 } );
 };
 
+subtest 'a spoke run gets the perl of the floor of its spoke' => sub {
+    %state = ();
+    @calls = ();
+    my $config = $app->clod_config;
+    my $root   = $tmp->child('floor-root');
+    my ( @built, @installed, @runs );
+    my $deps = Test::MockModule->new('App::Clod::Deps');
+    $deps->redefine( perl_floor    => sub ($tree) { return version->parse('5.040') } );
+    $deps->redefine( build_perl    => sub ( $root, $floor ) { push @built, [ $root, $floor->normal ]; return 'perl-5.40.5' } );
+    $deps->redefine( install_floor => sub ( $root, $name, $tree, @libs ) { push @installed, [ $root, $name ]; return qw{Bogus::Module} } );
+    my $claude = Test::MockModule->new('App::Clod::Claude');
+    my $run    = $claude->original('run');
+    $claude->redefine( run => sub ( $self, %run ) { push @runs, [ $self->perlbrew_root, $run{system} ]; return $run->( $self, %run ) } );
+
+    $config->{perlbrew_root} = "$root";
+    answer( { title => 't', summary => 's' }, commit => 1 );
+    my $fixed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    is( $fixed->{state},          'finished',                                                     'the fix finishes' ) or diag Mojo::Util::dumper $fixed->{result};
+    is( [ \@built, \@installed ], [ [ [ "$root", 'v5.40.0' ] ], [ [ "$root", 'perl-5.40.5' ] ] ], 'after it builds the perl of the floor in the root, and installs what the spoke needs into it' );
+    is( $runs[0][0],              "$root",                                                        'and the claude run gets the root' );
+    my $perl = "$root/perls/perl-5.40.5/bin";
+    ok( index( $runs[0][1], "$perl/perl $perl/prove -lr t" ) >= 0, 'and is told how to test with that perl' ) or diag $runs[0][1];
+    is( sprintf( '%04o', ( ( stat $root )[2] // 0 ) & oct '0777' ), '0750', 'which the group of the agent can read and cannot write' );
+    like( $fixed->{notes}{log}, bag { item { message => qr/installed\ Bogus::Module\ into\ perl-5[.]40[.]5/ }; etc }, 'and the job notes what it installed' );
+
+    ( @built, @installed, @runs ) = ();
+    $deps->redefine( build_perl => sub ( $root, $floor ) { die "perlbrew install: the build failed\n" } );
+    answer( { title => 't', summary => 's' }, commit => 1 );
+    my $failed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    is( [ $failed->{state}, $runs[0][0] ], [ 'finished', undef ], 'a build that fails leaves the run without the root, and the run goes on' );
+    unlike( $runs[0][1], qr{perls/}, 'and the run is not told of a perl' );
+    my $no_perl = qr/no\ perl\ of\ the\ floor\ of\ the\ spoke:/;
+    like( $failed->{notes}{log}, bag { item { message => qr/$no_perl\ perlbrew\ install:\ the\ build\ failed/ }; etc }, 'and the job says why' );
+
+    @runs = ();
+    $deps->redefine( build_perl => sub ( $root, $floor ) { return } );
+    answer( { title => 't', summary => 's' }, commit => 1 );
+    my $same = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    is( [ $same->{state}, $runs[0][0], \@installed ], [ 'finished', undef, [] ], 'a floor of the series of the perl on the PATH needs no root, and gets nothing installed' );
+
+    @runs = ();
+    $deps->redefine( build_perl => sub ( $root, $floor ) { push @built, 1; return 'perl-5.40.5' } );
+    chmod 0777, "$root" or die "chmod $root: $!";
+    answer( { title => 't', summary => 's' }, commit => 1 );
+    my $exposed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    is( [ $exposed->{state}, \@built, $runs[0][0] ], [ 'finished', [], undef ], 'a root that another account can write gets no perl built, and the run goes on without it' );
+    like( $exposed->{notes}{log}, bag { item { message => qr/no\ perl\ of\ the\ floor.*every\ account\ can\ write/ }; etc }, 'and the job says why' );
+    chmod 0750, "$root" or die "chmod $root: $!";
+    delete $config->{perlbrew_root};
+    $minion->reset( { all => 1 } );
+};
+
 subtest restart_unit => sub {
     my $unit    = 'clod-worker-test.test.service';
     my $unit_re = quotemeta $unit;

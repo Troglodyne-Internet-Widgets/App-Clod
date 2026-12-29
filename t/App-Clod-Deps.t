@@ -234,6 +234,89 @@ subtest 'install, readable by its group and no more' => sub {
     is( sprintf( '%04o', ( stat "$made.d" )[2] & $perms ), '0750', 'and enter, in a directory' );
 };
 
+subtest perl_floor => sub {
+    my $dist = $tmp->child('floor-dist')->make_path;
+    is( [ App::Clod::Deps::perl_floor($dist) ], [], 'a distribution with no prereqs.yml has no floor' );
+    $dist->child('prereqs.yml')->spew("runtime:\n  requires:\n    Foo: '1'\n");
+    is( [ App::Clod::Deps::perl_floor($dist) ], [], 'nor one whose prereqs.yml names no perl' );
+    $dist->child('prereqs.yml')->spew("runtime:\n  requires:\n    perl: '5.040'\n");
+    is( App::Clod::Deps::perl_floor($dist)->normal, 'v5.40.0', 'the perl that the runtime requires in prereqs.yml is the floor, as the standards write it' );
+    $dist->child('prereqs.yml')->spew("runtime:\n  requires:\n    perl: 'five'\n");
+    like( dies { App::Clod::Deps::perl_floor($dist) }, qr{five}, 'and a perl that is no version dies' );
+};
+
+# A stand-in for perlbrew: it logs its arguments and PERLBREW_ROOT, answers
+# available as perlbrew does, and makes the perl that install names, a perl
+# that prints the @INC of $inc and logs anything else that it runs.
+sub fake_perlbrew ( $inc = '/bogus/inc' ) {
+    my $perl = $tmp->child('floor-perl');
+    $perl->spew(qq{#!/bin/sh\nif [ "\$1" = -e ]; then printf '%s' '$inc'; else echo "\$* PERL5LIB=\$PERL5LIB" >> '$tmp/floor-perl.log'; fi\n})->chmod( oct '0755' );
+    my $bin = $tmp->child('perlbrew');
+    $bin->spew(<<~"SH")->chmod( oct '0755' );
+        #!/bin/sh
+        echo "\$* PERLBREW_ROOT=\$PERLBREW_ROOT PERL5LIB=\$PERL5LIB" >> '$tmp/perlbrew.log'
+        case "\$1" in
+        available) printf '# perl\n   perl-5.44.0   \ni  perl-5.42.3   \n   perl-5.40.5   \n    perl-5.8.9\n' ;;
+        install-cpanm) mkdir -p "\$PERLBREW_ROOT/bin"; touch "\$PERLBREW_ROOT/bin/cpanm" ;;
+        install)
+            mkdir -p "\$PERLBREW_ROOT/perls/\$3/bin"
+            cp '$perl' "\$PERLBREW_ROOT/perls/\$3/bin/perl" ;;
+        esac
+        SH
+    return "$bin";
+}
+
+subtest build_perl => sub {
+    local @App::Clod::Deps::PERLBREW = fake_perlbrew();
+    local $ENV{PERL5LIB} = '/bogus/worker-lib';
+    my $root = $tmp->child('perlbrew-root');
+    my ($this) = sprintf( '%vd', $^V ) =~ m{\A5[.](\d+)};
+    is( [ App::Clod::Deps::build_perl( "$root", version->parse( sprintf '5.%03d', $this ) ) ], [], 'a floor of the series of this perl needs no build' );
+    is( logged('perlbrew'),                                                                    [], 'and runs no perlbrew' );
+
+    my $worker = oct '0002';
+    my $before = umask $worker;
+    is( App::Clod::Deps::build_perl( "$root", version->parse('5.040') ), 'perl-5.40.5', 'another floor gets the newest perl of its series that perlbrew offers' );
+    is( umask,                                                           $worker,       'and puts back the umask of the worker' );
+    umask $before;
+    is(
+        logged('perlbrew'),
+        [ "init PERLBREW_ROOT=$root PERL5LIB=", "available PERLBREW_ROOT=$root PERL5LIB=", "install --notest perl-5.40.5 -D archname=$Config::Config{archname}-floor PERLBREW_ROOT=$root PERL5LIB=" ],
+        'built in the root, with none of the modules of the worker, and with an archname of its own, so that it loads no module that this perl built from a lib on PERL5LIB'
+    );
+    is( sprintf( '%04o', ( stat $root->child(qw{perls perl-5.40.5}) )[2] & oct '0777' ), '0750', 'which the group may read and not change' );
+
+    is( App::Clod::Deps::build_perl( "$root", version->parse('5.040') ), 'perl-5.40.5', 'a perl of the series that the root has already' );
+    is( logged('perlbrew'),                                              [],            'is not built again' );
+
+    like( dies { App::Clod::Deps::build_perl( "$root", version->parse('5.030') ) }, qr{perlbrew\ offers\ no\ perl\ 5[.]30\b}, 'a series that perlbrew does not offer dies' );
+    logged('perlbrew');
+};
+
+subtest install_floor => sub {
+    my $inc = $tmp->child('floor-inc');
+    my $try = $inc->child('Try')->make_path;
+    $try->child('Tiny.pm')->spew("package Try::Tiny;\n1;\n");
+    local @App::Clod::Deps::PERLBREW = fake_perlbrew("$inc");
+    local $ENV{PERL5LIB} = '/bogus/worker-lib';
+    my $root = $tmp->child('install-floor-root');
+    App::Clod::Deps::build_perl( "$root", version->parse('5.040') );
+    logged('perlbrew');
+    my $dist = $tmp->child('install-floor-dist')->make_path;
+    is( [ App::Clod::Deps::install_floor( "$root", 'perl-5.40.5', $dist ) ], [], 'a checkout with no dist.ini needs nothing' );
+    $dist->child('dist.ini')->spew("name = Foo\n");
+
+    is( [ App::Clod::Deps::install_floor( "$root", 'perl-5.40.5', $dist, '/bogus/agent-lib' ) ], ['Mojolicious'],                                    'it installs what dzil lists and that perl lacks' );
+    is( logged('dzil'),                                                                          ["$dist listdeps"],                                 'as dzil lists it' );
+    is( logged('perlbrew'),                                                                      ["install-cpanm PERLBREW_ROOT=$root PERL5LIB="],    'with the cpanm of perlbrew, which it fetches into the root' );
+    is( logged('floor-perl'),                                                                    ["$root/bin/cpanm --notest Mojolicious PERL5LIB="], 'run by that perl, with none of the modules of the worker' );
+
+    App::Clod::Deps::install_floor( "$root", 'perl-5.40.5', $dist );
+    is( logged('perlbrew'), [], 'a root that has cpanm does not fetch it again' );
+    logged('dzil');
+    logged('floor-perl');
+};
+
 subtest run => sub {
     local @App::Clod::Deps::CPM = fake( 'cpm', q{}, 1 );
     my $error = dies { App::Clod::Deps::install( '/bogus/lib', 'Foo' ) };

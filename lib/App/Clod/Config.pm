@@ -118,6 +118,7 @@ our %SCHEMA = (
         agent_lib       => { type => 'string', nullable => 1, default => undef },
         agent_own_lib   => { type => 'string', nullable => 1, default => undef },
         harness_lib     => { type => 'string', nullable => 1, default => undef },
+        perlbrew_root   => { type => 'string', nullable => 1, default => undef },
         system_packages => {
             type                 => 'object',
             nullable             => 1,
@@ -165,6 +166,7 @@ sub validate ($raw) {
     $config->{agent_own_lib}     //= "$config->{workspace}/agent-own-lib" if $config->{agent_lib};
     $config->{conformance_cache} //= App::Clod::Harness::default_cache();
     $config->{harness_lib}       //= "$config->{workspace}/harness-lib" if $config->{agent_lib};
+    $config->{perlbrew_root}     //= "$config->{workspace}/perlbrew"    if $config->{agent_lib};
 
     # By the names, without asking the disk, which may not hold either yet.
     my $cache     = Mojo::File->new( $config->{conformance_cache} )->to_abs->to_array;
@@ -567,6 +569,19 @@ commits with it after C<agent_lib> on C<PERL5LIB> and C<PATH>.  Default
 F<harness-lib> in the workspace when there is an C<agent_lib>, and none
 otherwise.  The worker makes it with no write for the group, and refuses it
 when another account could change it, as L<App::Clod::Spoke/exposed> says.
+
+=item perlbrew_root
+
+A perlbrew root that only the worker can write, for the perl of the floor of
+each spoke, the perl that the F<prereqs.yml> of the spoke requires.  Before a
+run that changes a spoke, L<App::Clod::Tasks/prepare_floor_perl> builds that perl
+there when the C<PATH> has no perl of its series, and installs into it what
+the spoke needs.  The run may list the perls and test with them, and cannot
+write them.  Default F<perlbrew> in the workspace when there is an
+C<agent_lib>, and none otherwise.  The worker makes it with no write for the
+group, and refuses it when another account could change it, as
+L<App::Clod::Spoke/exposed> says.  The host needs C<perlbrew> on the C<PATH>
+of the worker.
 
 =item system_packages
 

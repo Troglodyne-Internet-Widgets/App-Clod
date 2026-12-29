@@ -42,6 +42,8 @@ subtest validate => sub {
     ok( ( grep { $_ eq 'Bash(clod-cpm:*)' } @{ $config->{claude}{allowed_tools} } ), 'a run that changes a repository may install a module into it' );
     is( App::Clod::Config::validate( { %minimal, agent_lib => '/bogus/agent-perl5' } )->{agent_own_lib}, '/bogus/workspace/agent-own-lib', 'and with one, its own lib is in the workspace, which the agent can write' );
     is( App::Clod::Config::validate( { %minimal, agent_lib => '/bogus/agent-perl5' } )->{harness_lib},   '/bogus/workspace/harness-lib',   'and the harness lib of the worker is there too' );
+    is( App::Clod::Config::validate( { %minimal, agent_lib => '/bogus/agent-perl5' } )->{perlbrew_root}, '/bogus/workspace/perlbrew',      'and the perls of the floors of the spokes' );
+    is( $config->{perlbrew_root}, undef, 'and with no agent lib, there is none' );
 
     my $merged = App::Clod::Config::validate( { %minimal, claude => { model => 'test-model' } } );
     is( $merged->{claude}{model}, 'test-model', 'a section key from the file is kept' );

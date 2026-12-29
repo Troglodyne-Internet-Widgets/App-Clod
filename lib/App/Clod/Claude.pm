@@ -174,11 +174,25 @@ one of theirs.  C<CLOD_OWN_LIB> names it, for F<clod-cpm>.  Default none.
 
 has own_lib => undef;
 
+=attr perlbrew_root
+
+A perlbrew root that holds the perl of the floor of the spoke of the run,
+which the worker builds and the agent cannot write, as
+L<App::Clod::Tasks/prepare_floor_perl> says.  With one, claude runs with it as
+C<PERLBREW_ROOT>, so that C<perlbrew list> names its perls, and the run may
+run C<perlbrew list>, and the F<perl> and the F<prove> of each perl of the
+root, by their absolute paths.  The run gets no rule for another command of
+perlbrew, so it cannot install a perl.  Default none.
+
+=cut
+
+has perlbrew_root => undef;
+
 =method run_env
 
 The C<PATH> and C<PERL5LIB> that claude runs with, as a hash, from L</lib>,
-L</spoke_lib> and L</own_lib>, in that order, and C<CLOD_OWN_LIB> with an
-L</own_lib>.
+L</spoke_lib> and L</own_lib>, in that order, C<CLOD_OWN_LIB> with an
+L</own_lib>, and C<PERLBREW_ROOT> with a L</perlbrew_root>.
 
 Returns Str, each name and value of the hash in turn, in list context.
 
@@ -188,10 +202,10 @@ Returns Str, each name and value of the hash in turn, in list context.
 
 sub run_env ($self) {
     my @libs = grep { defined } $self->lib, $self->spoke_lib, $self->own_lib;
-    my $path = join q{:}, ( map { "$_/bin" } @libs ), $ENV{PATH} // ();
-    return ( PATH => $path ) if !@libs;
-    my %env = ( PATH => $path, PERL5LIB => join q{:}, map { "$_/lib/perl5" } @libs );
-    $env{CLOD_OWN_LIB} = $self->own_lib if defined $self->own_lib;
+    my %env  = ( PATH => join q{:}, ( map { "$_/bin" } @libs ), $ENV{PATH} // () );
+    $env{PERL5LIB}      = join q{:}, map { "$_/lib/perl5" } @libs if @libs;
+    $env{CLOD_OWN_LIB}  = $self->own_lib       if defined $self->own_lib;
+    $env{PERLBREW_ROOT} = $self->perlbrew_root if defined $self->perlbrew_root;
     return %env;
 }
 
@@ -213,7 +227,9 @@ sub command ( $self, %run ) {
     my $mode = $run{permission_mode} // 'acceptEdits';
     push @cmd, '--permission-mode', $mode;
     push @cmd, '--settings',        $self->skill_settings( $run{dir} ) if $mode eq 'acceptEdits' && defined $run{dir};
-    my $tools = [ @{ $run{tools} // $self->allowed_tools }, ( defined $self->lib ? 'Read(/' . $self->lib . '/**)' : () ) ];
+    my $root  = $self->perlbrew_root;
+    my @perls = defined $root ? ( 'Bash(perlbrew list)', map { "Bash($root/perls/*/bin/$_ *)" } qw{perl prove} ) : ();
+    my $tools = [ @{ $run{tools} // $self->allowed_tools }, ( defined $self->lib ? 'Read(/' . $self->lib . '/**)' : () ), @perls ];
     push @cmd, '--allowedTools',         join( q{,}, List::Util::uniq( map { rtk_too($_) } @$tools ) ) if @$tools;
     push @cmd, '--add-dir',              $_ for @{ $run{add_dirs} // [] };
     push @cmd, '--json-schema',          Mojo::JSON::encode_json( $run{schema} ) if $run{schema};

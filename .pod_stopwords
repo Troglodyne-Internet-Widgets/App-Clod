@@ -310,3 +310,6 @@ whitespace
 worktree
 worktrees
 YAML
+archname
+perlbrew
+perls
