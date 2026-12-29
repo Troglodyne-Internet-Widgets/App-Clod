@@ -534,8 +534,10 @@ of trog-provisioner makes it, and fills this in.
 
 A local lib, such as F</opt/domains/example.test/agent-perl5>, for the tools
 of the agent: Perl::Critic and every policy of the critic profiles of the
-standards, Perl::Tidy, Devel::NYTProf, and Dist::Zilla::App::Command::podchecker
-for C<dzil podchecker>.  Default none.  With one, every
+standards, Perl::Tidy, Devel::NYTProf, Dist::Zilla::App::Command::podchecker
+for C<dzil podchecker>, and Dist::Conformance for C<conformance check>.  The
+agent gets no C<PERL5LIB> of the worker, so a tool that is not here comes from
+the perl of the host, in whatever release the host has.  Default none.  With one, every
 claude run gets it first on C<PERL5LIB> and its F<bin> first on C<PATH>, so
 perlcritic in a spoke, and in its hooks, finds the policies that the
 standards name.  L<App::Clod::Tasks/harness_fix> commits with it on

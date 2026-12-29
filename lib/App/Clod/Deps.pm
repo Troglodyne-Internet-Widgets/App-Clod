@@ -27,7 +27,7 @@ our @RETRIES = map { "metadb,https://cpanmetadb.plackperl.org/v1.0/,$_" } qw{htt
 
 # The tools of the agent that every spoke needs, beside the policies of the
 # critic profiles of the standards.  App::Clod::Config lets a run use them.
-our @TOOLS = qw{Perl::Critic Perl::Tidy Devel::NYTProf Dist::Zilla::App::Command::podchecker};
+our @TOOLS = qw{Perl::Critic Perl::Tidy Devel::NYTProf Dist::Zilla::App::Command::podchecker Dist::Conformance};
 
 # The environment of this process, with the modules of the local libs @libs on
 # PERL5LIB in place of those of the worker, so that dzil loads what a reader of

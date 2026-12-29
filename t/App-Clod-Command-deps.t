@@ -49,6 +49,14 @@ subtest 'clod deps' => sub {
     is( capture_stdout { $app->commands->run(qw{deps upgrade}) }, "Foo\t1\t2\n",            'upgrade prints what it upgraded' );
     is( \@did,                                                    ['upgrade /bogus/perl5'], 'in the local lib' );
 
+    # The standards name no critic profile here, so the agent lib gets the
+    # tools of the agent alone.
+    my $harness = Test::MockModule->new('App::Clod::Harness');
+    $harness->redefine( critic_profiles => sub ( $settings, %options ) { return } );
+    @did = ();
+    capture_stdout { app_with( agent_lib => '/bogus/agent-perl5' )->commands->run(qw{deps install}) };
+    like( \@did, [qr{\Ainstall\ /bogus/agent-perl5\ .*\bDist::Conformance\b}], 'install puts Dist::Conformance into the agent lib, so that conformance check of a run loads its current release' );
+
     my $tasks = Test::MockModule->new('App::Clod::Tasks');
     $tasks->redefine( agent_tools => sub ($config) { return qw{Perl::Critic Perl::Tidy} } );
     @did = ();
