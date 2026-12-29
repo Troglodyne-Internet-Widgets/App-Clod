@@ -499,7 +499,11 @@ the L</system_text> of the job's task as C<system>, and writes its progress to
 the job notes.  For a task of C<%SPOKE_TASKS>, it first installs what the spoke
 in C<dir> needs, as L</spoke_deps> does, and the run gets that lib as its
 L<App::Clod::Claude/spoke_lib>.  A lib that the agent could change is noted,
-and the run goes on without it.  The run writes its transcript to the L</evidence> of the
+and the run goes on without it.  Then it gets the perl of the floor of the
+spoke, as L</prepare_floor_perl> does.  With one, the run gets its root as its
+L<App::Clod::Claude/perlbrew_root>, and F<share/prompts/floor-perl.md> after
+its system text, which says how to test with it.  A perl that it could not
+get is noted, and the run goes on without it.  The run writes its transcript to the L</evidence> of the
 job, which starts with the directory, the prompt, and the argument list of
 claude, as L<App::Clod::Claude/command> builds it.  With telemetry
 configured, the run gets the L</telemetry_attributes> of the job.  Returns
@@ -518,13 +522,18 @@ sub run_claude ( $job, $config, %run ) {
     my $minion = $job->minion;
     return retry_after( $job, 600 ) if App::Clod::Budget::paused($minion);
     my $claude = claude($config);
+    my $floor;
     if ( $SPOKE_TASKS{ $job->task } ) {
         my $lib = eval { spoke_deps( $job, $config, $run{dir} ) };
         log_note( $job, 'the run gets no lib of what the spoke needs: ' . ( split m{\n}, $@ )[0] ) if $@;
         $claude->spoke_lib($lib)                                                                   if defined $lib;
+        $floor = eval { prepare_floor_perl( $job, $config, $run{dir} ) };
+        log_note( $job, 'the run gets no perl of the floor of the spoke: ' . ( split m{\n}, $@ )[0] ) if $@;
+        $claude->perlbrew_root( $floor->{root} )                                                      if $floor;
     }
     $claude->env( { %{ $claude->env }, OTEL_RESOURCE_ATTRIBUTES => telemetry_attributes( $job, $config->{otel} ) } ) if %{ $config->{otel} };
-    my %args    = ( system => system_text( $config, $job->task ), %run );
+    my $system  = join "\n\n", system_text( $config, $job->task ), ( $floor ? prompt( 'floor-perl', %$floor ) : () );
+    my %args    = ( system => $system, %run );
     my $record  = evidence( $job, $config )->recorder( task => $job->task, dir => "$run{dir}", prompt => $run{prompt}, command => $claude->command(%args) );
     my $events  = 0;
     my $outcome = $claude->run(
@@ -3614,6 +3623,13 @@ failed, after it set the umask back.
 my $HARNESS_TITLE  = 'Meet the harness standards';
 my $LEFT_TO_CLAUDE = 'A claude run of the bot now works on what is left for a person.';
 
+# Makes the directory $dir mode 0750 when it is not there, and returns why
+# another account could change it, as App::Clod::Spoke::exposed does.
+my sub worker_dir ($dir) {
+    Mojo::File->new($dir)->make_path( { mode => oct '0750' } );
+    return App::Clod::Spoke::exposed( Mojo::File->new($dir)->realpath->to_string );
+}
+
 =func spoke_deps
 
 C<($job, $config, $tree)>.  Installs what the spoke in C<$tree> needs to build
@@ -3639,8 +3655,7 @@ it while it could write it.
 
 sub spoke_deps ( $job, $config, $tree ) {
     my $own = $config->{harness_lib} // return;
-    Mojo::File->new($own)->make_path( { mode => oct '0750' } );
-    my $why = App::Clod::Spoke::exposed( Mojo::File->new($own)->realpath->to_string );
+    my $why = worker_dir($own);
     die "Nothing is installed into $own, because $why\n" if defined $why;
     my @installed = eval {
         App::Clod::Deps::install_needed( $own, $tree, grep { defined } $config->{agent_lib} );
@@ -3648,6 +3663,43 @@ sub spoke_deps ( $job, $config, $tree ) {
     log_note( $job, 'could not install the prerequisites of the spoke into the harness lib: ' . ( split m{\n}, $@ )[0] ) if $@;
     log_note( $job, "installed @installed into the harness lib" )                                                        if @installed;
     return $own;
+}
+
+=func prepare_floor_perl
+
+C<($job, $config, $tree)>.  The perl of the floor of the spoke in C<$tree>,
+as L<App::Clod::Deps/perl_floor> reads it, in C<perlbrew_root>.  It builds the perl
+when the root has none, as L<App::Clod::Deps/build_perl> does, and installs
+into it what the spoke needs, as L<App::Clod::Deps/install_floor> does with
+C<agent_lib> and C<harness_lib>, after L</spoke_deps>.  The job notes what it
+installed, and an install that fails, and the perl is still returned with
+what it has.  It makes C<perlbrew_root> mode 0750, as L</spoke_deps> makes
+its lib, so the run can read the perls and the agent cannot write them.
+
+Returns HashRef or nothing: C<root>, the perlbrew root, and C<perl>, the name
+of the perl in it, such as C<perl-5.40.5>.  Nothing when F<clod.conf> names
+no root, when the spoke names no floor, and when the floor is of the series
+of the perl of the worker, which the C<PATH> of the run has already.  Dies
+before it builds anything when the agent could change the root, as
+L<App::Clod::Spoke/exposed> says, because the worker runs what is in it, and as
+L<App::Clod::Deps/build_perl> dies.
+
+    my $floor = App::Clod::Tasks::prepare_floor_perl( $job, $config, $tree );
+
+=cut
+
+sub prepare_floor_perl ( $job, $config, $tree ) {
+    my $root  = $config->{perlbrew_root}             // return;
+    my $floor = App::Clod::Deps::perl_floor("$tree") // return;
+    my $why   = worker_dir($root);
+    die "No perl is built in $root, because $why\n" if defined $why;
+    my $perl      = App::Clod::Deps::build_perl( $root, $floor ) // return;
+    my @installed = eval {
+        App::Clod::Deps::install_floor( $root, $perl, $tree, grep { defined } @$config{qw{agent_lib harness_lib}} );
+    };
+    log_note( $job, "could not install the prerequisites of the spoke into $perl: " . ( split m{\n}, $@ )[0] ) if $@;
+    log_note( $job, "installed @installed into $perl" )                                                        if @installed;
+    return { root => $root, perl => $perl };
 }
 
 =func prerequisites_env

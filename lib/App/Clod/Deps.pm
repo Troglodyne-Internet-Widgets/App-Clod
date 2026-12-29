@@ -3,6 +3,7 @@ package App::Clod::Deps;
 # ABSTRACT: The Perl modules of the bot, in a local lib that it can upgrade
 
 use 5.040;
+no autovivification;
 use warnings FATAL => 'all';
 use re '/aasx';
 
@@ -14,11 +15,18 @@ use Mojo::File          ();
 use Module::Metadata    ();
 use Mutex::Flock        ();
 use Perl::Critic::Utils ();
+use YAML::XS            ();
+use version             ();
 
 # The programs, found on the PATH.  A test points them at fakes.
 our @DZIL     = ('dzil');
 our @CPM      = ('cpm');
 our @OUTDATED = ('cpan-outdated');
+our @PERLBREW = ('perlbrew');
+
+# The seconds that a build of a perl, or an install of the modules of a spoke
+# into it, may take.
+our $PERL_TIMEOUT = 7200;
 
 # The cpm resolvers of the later tries of install, in order, which
 # share/agent-bin/clod-cpm repeats.  Each takes the version from cpanmetadb and
@@ -35,6 +43,37 @@ our @TOOLS = qw{Perl::Critic Perl::Tidy Devel::NYTProf Dist::Zilla::App::Command
 my sub with_libs (@libs) {
     return { %ENV, PERL5LIB => join q{:}, map { "$_/lib/perl5" } @libs };
 }
+
+# The environment of perlbrew, and of a perl in the perlbrew root $root, with
+# none of the variables of local::lib.  With them, cpanm would install into the
+# lib of the worker, and the perl would load what the worker installed.
+my sub perlbrew_env ($root) {
+    my %env = ( %ENV, PERLBREW_ROOT => "$root" );
+    delete @env{qw{PERL5LIB PERL_LOCAL_LIB_ROOT PERL_MM_OPT PERL_MB_OPT}};
+    return \%env;
+}
+
+# Runs $code with umask 0027, so the group may read what it makes and not
+# change it, and puts the umask back, also when $code dies.
+my sub group_reads ($code) {
+    my $umask = umask oct '0027';
+    my @out;
+    my $ok = eval { @out = $code->(); 1 };
+    umask $umask;
+    die $@ if !$ok;
+    return @out;
+}
+
+# Runs $code as group_reads does, holding the lock .lock in the perlbrew root
+# $root, which it makes, because every worker shares the root.
+my sub in_root ( $root, $code ) {
+    my $dir  = Mojo::File->new("$root")->make_path;
+    my $lock = Mutex::Flock->new( path => $dir->child('.lock')->to_string );
+    return group_reads( sub { $lock->synchronize($code) } );
+}
+
+# The second number of the version $v, such as 40 for 5.040 and v5.40.2.
+my sub series ($v) { return ( split m{[.]}, version->parse($v)->normal )[1] }
 
 # The directories of the modules of each local lib of @libs, for this
 # architecture and for every architecture.
@@ -136,15 +175,17 @@ fails too.  It puts the umask back first.
 
 sub install ( $lib, @modules ) {
     return if !@modules;
-    my @cpm   = ( @CPM, qw{install --without-test -L}, "$lib" );
-    my $umask = umask oct '0027';
-    my $ok    = eval { run( {}, @cpm, @modules ); 1 };
-    for my $resolver (@RETRIES) {
-        last if $ok || $@ !~ m{\bFAIL\ fetch\ };
-        $ok = eval { run( {}, @cpm, '--resolver', $resolver, @modules ); 1 };
-    }
-    umask $umask;
-    die $@ if !$ok;
+    my @cpm = ( @CPM, qw{install --without-test -L}, "$lib" );
+    group_reads(
+        sub {
+            my $ok = eval { run( {}, @cpm, @modules ); 1 };
+            for my $resolver (@RETRIES) {
+                last if $ok || $@ !~ m{\bFAIL\ fetch\ };
+                $ok = eval { run( {}, @cpm, '--resolver', $resolver, @modules ); 1 };
+            }
+            die $@ if !$ok;
+        }
+    );
     return;
 }
 
@@ -190,6 +231,109 @@ sub install_needed ( $lib, $checkout, @seen ) {
     my @run = grep { local ($_) = $_; !Module::Metadata->find_module_by_name( $_, \@inc ) } listdeps( $checkout, @libs );
     $lock->synchronize( sub { install( $lib, @run ) } ) if @run;
     return ( @build, @run );
+}
+
+=func perl_floor
+
+C<($checkout)>.  The floor of the distribution in C<$checkout>: the perl that
+its runtime requires in F<prereqs.yml>, where the standards write it, such as
+C<5.040>.
+
+Returns a L<version> object, or nothing when there is no F<prereqs.yml>, or
+it names no perl.  Dies when F<prereqs.yml> does not parse, or its perl is no
+version.
+
+    my $floor = App::Clod::Deps::perl_floor($checkout);
+
+=cut
+
+sub perl_floor ($checkout) {
+    my $file = Mojo::File->new( "$checkout", 'prereqs.yml' );
+    return if !-e $file;
+    my $prereqs  = YAML::XS::LoadFile("$file");
+    my $requires = ref $prereqs eq 'HASH' && ref $prereqs->{runtime} eq 'HASH' ? $prereqs->{runtime}{requires} : undef;
+    my $perl     = ref $requires eq 'HASH'                                     ? $requires->{perl}             : undef;
+    return if !defined $perl;
+    my $floor = eval { version->parse("$perl") };
+    die "$file requires the perl $perl, which is no version\n" if !defined $floor;
+    return $floor;
+}
+
+=func build_perl
+
+C<($root, $floor)>.  A perl of the series of the version C<$floor>, such as
+5.40 for C<5.040>, in the perlbrew root C<$root>.  When the root has none, it
+builds the newest one that C<perlbrew available> offers, with no tests.  The
+build gets its own archname, the archname of this perl with C<-floor> after
+it.  A perl loads the modules with C code of a local lib on C<PERL5LIB> from
+the directory of its archname there, and each local lib of a run holds such modules for this perl, which
+another perl cannot load.  perlbrew runs with
+C<PERLBREW_ROOT> and none of the variables of local::lib.  It builds with
+C<umask 0027>, so the group of the root may read the perl and not change it,
+with a lock on F<.lock> in C<$root>, because every worker shares the root.
+
+Returns Str, the name of the perl in the root, such as C<perl-5.40.5>, or
+nothing when this perl is of that series, because then the C<PATH> has a perl
+of the floor already.  Dies when perlbrew offers no perl of the series, and as
+L</run> does when perlbrew fails.
+
+    my $name = App::Clod::Deps::build_perl( $root, App::Clod::Deps::perl_floor($checkout) );
+
+=cut
+
+sub build_perl ( $root, $floor ) {
+    my $series = series($floor);
+    return if $series == series($^V);
+    my $env     = perlbrew_env($root);
+    my $want    = qr{\b (perl-5[.]$series[.]\d+) \b};
+    my ($built) = in_root(
+        $root,
+        sub {
+            my ($have) = grep { m{\A $want \z} } map { local ($_) = $_; $_->basename } Mojo::File->new( "$root", 'perls' )->list( { dir => 1 } )->each;
+            return $have if defined $have;
+            run( { env => $env }, @PERLBREW, 'init' );
+            my ($name) = run( { env => $env }, @PERLBREW, 'available' ) =~ $want;
+            die "perlbrew offers no perl 5.$series\n" if !defined $name;
+            run( { env => $env, timeout => $PERL_TIMEOUT }, @PERLBREW, qw{install --notest}, $name, '-D', "archname=$Config::Config{archname}-floor" );
+            return $name;
+        }
+    );
+    return $built;
+}
+
+=func install_floor
+
+C<($root, $name, $checkout, @libs)>.  Installs into the perl C<$name> of the
+perlbrew root C<$root> each module that the distribution in C<$checkout>
+needs, as L</listdeps> names it with C<@libs>, and that the perl cannot load
+with no C<PERL5LIB>.  The perl runs the F<cpanm> of the root, with no tests,
+and C<perlbrew install-cpanm> fetches it when the root lacks it.  Both run as
+L</build_perl> runs perlbrew, with the same lock and umask.  A checkout with no
+F<dist.ini> needs none.
+
+Returns a list of Str, the modules that it installed, empty when the perl
+lacked none.  Dies as L</run> does.
+
+    my @installed = App::Clod::Deps::install_floor( $root, 'perl-5.40.5', $checkout, $agent_lib, $harness_lib );
+
+=cut
+
+sub install_floor ( $root, $name, $checkout, @libs ) {
+    return if !-e "$checkout/dist.ini";
+    my $env     = perlbrew_env($root);
+    my $perl    = Mojo::File->new( "$root", 'perls', $name, qw{bin perl} )->to_string;
+    my @inc     = split m{\n}, run( { env => $env }, $perl, '-e', 'print join qq{\n}, @INC' );
+    my @missing = grep { local ($_) = $_; !Module::Metadata->find_module_by_name( $_, \@inc ) } listdeps( $checkout, @libs );
+    return if !@missing;
+    my $cpanm = Mojo::File->new( "$root", qw{bin cpanm} );
+    in_root(
+        $root,
+        sub {
+            run( { env => $env }, @PERLBREW, 'install-cpanm' ) if !-e $cpanm;
+            run( { env => $env, timeout => $PERL_TIMEOUT }, $perl, "$cpanm", '--notest', @missing );
+        }
+    );
+    return @missing;
 }
 
 =func install_programs

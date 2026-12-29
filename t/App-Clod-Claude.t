@@ -413,6 +413,18 @@ subtest 'the lib of what the spoke needs' => sub {
     is( [ ( split m{:}, $env{PATH} )[ 0 .. 2 ] ], [qw{/bogus/agent-lib/bin /bogus/harness-lib/bin /bogus/own-lib/bin}],               'and the same on PATH' );
 };
 
+subtest 'the perls of perlbrew' => sub {
+    my $claude = App::Clod::Claude->new( perlbrew_root => '/bogus/perlbrew' );
+    my %env    = $claude->run_env;
+    is( $env{PERLBREW_ROOT}, '/bogus/perlbrew', 'PERLBREW_ROOT names the root, so that perlbrew list names its perls' );
+    my @cmd   = @{ $claude->command( dir => '/bogus/dir', prompt => 'p', tools => ['Read'] ) };
+    my ($at)  = grep { $cmd[$_] eq '--allowedTools' } 0 .. $#cmd;
+    my %rules = map  { $_ => 1 } split m{,}, $cmd[ $at + 1 ];
+    is( [ grep { $rules{$_} } 'Bash(perlbrew list)', 'Bash(/bogus/perlbrew/perls/*/bin/perl *)', 'Bash(/bogus/perlbrew/perls/*/bin/prove *)' ], [ 'Bash(perlbrew list)', 'Bash(/bogus/perlbrew/perls/*/bin/perl *)', 'Bash(/bogus/perlbrew/perls/*/bin/prove *)' ], 'and the run may list them, and run the perl and the prove of each' );
+    is( [ grep { index( $_, 'perlbrew install' ) >= 0 } keys %rules ],                                                                          [],                                                                                                                 'and may not install one' );
+    is( { App::Clod::Claude->new->run_env }->{PERLBREW_ROOT},                                                                                   undef,                                                                                                              'with no root, there is no PERLBREW_ROOT' );
+};
+
 subtest is_behind => sub {
     my %cases = (
         'a newer patch'                      => [ '0.13.0', '0.13.1', 1 ],
