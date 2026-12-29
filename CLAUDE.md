@@ -79,12 +79,18 @@ prove -lv t/<file>.t
 
 Do the same to see a new test fail before you fix what it tests.
 
-In each clone that you commit from, install both hooks once.  Git does not
-install them for you, and without the hooks the tree drifts from its style:
+In each clone that you commit from, point git at the hooks of the tree once.
+Git does not do it for you, and without the hooks the tree drifts from its
+style:
 
 ```
-cp git-hooks/pre-commit git-hooks/post-commit .git/hooks/
+git config core.hooksPath git-hooks
 ```
+
+Git reads a relative `core.hooksPath` from the top of the worktree that runs
+the hook, so each worktree runs the hooks of its own branch.  Do not copy the
+hooks into `.git/hooks`.  Every worktree of a clone shares that directory, so
+a copy from one worktree replaces the hooks of all the others.
 
 A file that no test loads, such as a fixture, gets its tests from
 `.tests-covering-map.pl`.  A path that the map cannot place runs every test.
