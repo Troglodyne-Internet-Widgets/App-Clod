@@ -2165,7 +2165,7 @@ subtest 'the agent lib' => sub {
     my $config = $app->clod_config;
     is(
         [ App::Clod::Tasks::agent_tools($config) ],
-        [qw{Perl::Critic Perl::Tidy Devel::NYTProf Dist::Zilla::App::Command::podchecker Perl::Critic::Policy::ProhibitPipeOpen Perl::Critic::Policy::Variables::RequireNoAutovivification}],
+        [qw{Perl::Critic Perl::Tidy Devel::NYTProf Dist::Zilla::App::Command::podchecker Dist::Conformance Perl::Critic::Policy::ProhibitPipeOpen Perl::Critic::Policy::Variables::RequireNoAutovivification}],
         'the agent needs its tools, and each policy of the critic profiles of the standards'
     );
 
