@@ -60,6 +60,33 @@ subtest 'the bare clone, shared with its group' => sub {
     umask $umask;
 };
 
+subtest with_umask => sub {
+    my $umask = umask oct '0022';
+    is( [ App::Clod::Spoke::with_umask( oct '0077', sub { ( umask, 'two' ) } ) ], [ oct '0077', 'two' ], 'it runs the code with the umask, and returns its list' );
+    is( umask,                                                                    oct '0022',            'and puts the umask of the caller back' );
+    like(
+        dies {
+            App::Clod::Spoke::with_umask( oct '0077', sub { die "the code died\n" } )
+        },
+        qr{\Athe\ code\ died},
+        'it dies with what the code died with'
+    );
+    is( umask, oct '0022', 'after it put the umask back' );
+    umask $umask;
+};
+
+subtest 'a bare clone that a job of a strict umask makes' => sub {
+    my $umask = umask oct '0027';
+    my $fresh = App::Clod::Spoke->new( repo => 'Test-Org/one', workspace => "$tmp/ws-strict", github_web => "file://$tmp/remote", token => 'test-token' );
+    my $made  = $fresh->locked( sub { $fresh->fetch_unlocked } );
+    umask $umask;
+    for my $relative (qw{objects objects/pack refs refs/heads}) {
+        my $dir = $made->child( split m{/}, $relative );
+        is( mode($dir) & oct '0070', oct '0070', "the group of the agent can write $dir, so that the push of its run can make objects and refs there" ) or diag sprintf '%04o', mode($dir);
+    }
+    is( umask, $umask, 'and the umask of the caller is back' );
+};
+
 # The workspace is shared with the group of the agent, but the configuration of
 # the bare clone names commands that git runs, and the worker runs git there.
 sub mode ($path) { return ( stat $path )[2] & oct '7777' }

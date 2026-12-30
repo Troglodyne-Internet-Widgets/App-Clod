@@ -455,6 +455,27 @@ sub seal ( $self, $dir ) {
     return;
 }
 
+=func with_umask
+
+C<($umask, $code)>.  Runs C<$code> with the umask C<$umask>, and puts the umask
+of the caller back, also when C<$code> dies.
+
+Returns what C<$code> returns, as a list.  Dies with what C<$code> dies with.
+
+    my @out = App::Clod::Spoke::with_umask( oct '0027', sub { install() } );
+
+=cut
+
+sub with_umask ( $umask, $code ) {
+    my $was = umask $umask;
+    my @out;
+    my $ok    = eval { @out = $code->(); 1 };
+    my $error = $@;
+    umask $was;
+    die $error if !$ok;
+    return @out;
+}
+
 =method git_remote
 
 Runs git as L</git> does, for a command that talks to GitHub, such as a fetch
@@ -552,6 +573,11 @@ its lock and fail.
 It sets C<core.hooksPath> of the bare clone to C<git-hooks>, as L</HOOKS>
 says.
 
+It makes the bare clone with the umask C<0007>, whatever the umask of the
+caller, so that the push of a claude run can write its objects and its refs.
+A job such as a harness update works with a stricter umask, and is often the
+first job of a repository.
+
 Before it runs git in the bare clone, it seals it, as L</seal> says.
 
 Returns Mojo::File, the bare clone.
@@ -565,7 +591,7 @@ sub fetch_unlocked ($self) {
     my $mirror = $self->mirror;
     if ( !-d $mirror ) {
         $mirror->dirname->make_path;
-        $self->git_remote( 'clone', '--bare', $self->github_web . '/' . $self->repo . '.git', "$mirror" );
+        with_umask( oct '0007', sub { $self->git_remote( 'clone', '--bare', $self->github_web . '/' . $self->repo . '.git', "$mirror" ) } );
     }
     $self->seal($mirror);
     $self->git( q{-C}, "$mirror", qw{config remote.origin.fetch +refs/heads/*:refs/remotes/origin/*} );
