@@ -25,7 +25,10 @@ use Mojolicious ();
 The fake answers each request from C<%state>, which the caller changes
 between requests, and pushes each call that changes something onto
 C<@calls>, as C<[ $what, $path, $json ]>.  The git side of GitHub is a
-directory of bare repositories, C<$remote>, which L</seed> fills.
+directory of bare repositories, C<$remote>, which L</seed> fills.  A pull
+request that the fake opens is in C<opened> of C<%state>, and the fake answers
+for it, from a branch of the same repository, until C<pull> of C<%state>
+names another.
 
 =func seed
 
@@ -101,13 +104,23 @@ sub app (%args) {
         }
     );
     $r->get('/repos/:o/:n/pulls')->to( cb => sub ($c) { $c->render( json => $state->{open_pulls} // [] ) } );
-    $r->get('/repos/:o/:n/pulls/:num')->to( cb => sub ($c) { $c->render( json => $state->{pull} // { body => 'old body', base => { ref => 'main' }, head => { sha => 'abc' } } ) } );
+    $r->get('/repos/:o/:n/pulls/:num')->to(
+        cb => sub ($c) {
+            my $opened = ( $state->{opened} // {} )->{ $c->param('o') . q{/} . $c->param('n') . q{#} . $c->param('num') };
+            $c->render( json => $state->{pull} // $opened // { body => 'old body', base => { ref => 'main' }, head => { sha => 'abc' } } );
+        }
+    );
     $r->patch('/repos/:o/:n/pulls/:num')->to( cb => $record->('update_pull') );
     $r->post('/repos/:o/:n/pulls')->to(
         cb => sub ($c) {
             return $c->render( json => { message => 'Server Error' }, status => 500 ) if $state->{refuse_pull};
             push @$calls, [ 'pull', path_of($c), $c->req->json ];
-            my $n = 100 + scalar grep { $_->[0] eq 'pull' } @$calls;
+            my $n    = 100 + scalar grep { $_->[0] eq 'pull' } @$calls;
+            my $repo = $c->param('o') . q{/} . $c->param('n');
+            my $want = $c->req->json                                                                                                           // {};
+            my $sha  = $remote && -d "$remote/$repo.git" ? eval { git( q{-C}, "$remote/$repo.git", 'rev-parse', "refs/heads/$want->{head}" ) } // q{} : q{};
+            chomp $sha;
+            $state->{opened}{"$repo#$n"} = { number => $n, title => $want->{title}, body => $want->{body}, base => { ref => $want->{base} }, head => { ref => $want->{head}, sha => $sha, repo => { full_name => $repo } } };
             $c->render( json => { number => $n, html_url => "https://test.test/" . $c->param('o') . q{/} . $c->param('n') . "/pull/$n" }, status => 201 );
         }
     );

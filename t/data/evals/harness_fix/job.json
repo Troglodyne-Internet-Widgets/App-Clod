@@ -1,0 +1,50 @@
+{
+   "task": "harness_fix",
+   "args": [
+      {
+         "by": "teodesian",
+         "checks": [
+            {
+               "check": "CriticProfile",
+               "detail": "lacks the policies InputOutput::RequireBriefIOOpen, InputOutput::RequireCheckedIOOpen, which conformance update corrects"
+            },
+            {
+               "check": "DistIni",
+               "detail": "lacks the authordep Perl::Critic::Policy::InputOutput::RequireBriefIOOpen 0.001; lacks the authordep Perl::Critic::Policy::InputOutput::RequireCheckedIOOpen 0.001; asks for Dist::Zilla::Plugin::Test::Pod::Coverage::More 0.004, not 0.006; asks for Perl::Critic::Policy::PreferredModules 0, not 0.005; asks for Pod::Weaver::Section::Blurbs 0.004, not 0.006, which conformance update corrects"
+            }
+         ],
+         "repo": "Troglodyne-Internet-Widgets/App-BatchRelease"
+      }
+   ],
+   "options": {
+      "notes": {
+         "issue": {
+            "number": 12,
+            "url": "https://github.com/Troglodyne-Internet-Widgets/App-BatchRelease/issues/12"
+         },
+         "repo": "Troglodyne-Internet-Widgets/App-BatchRelease"
+      }
+   },
+   "config": {
+      "authorized_users": [
+         "teodesian"
+      ],
+      "owners": [
+         "Troglodyne-Internet-Widgets"
+      ]
+   },
+   "repos": {
+      "Troglodyne-Internet-Widgets/App-BatchRelease": {
+         "url": "https://github.com/Troglodyne-Internet-Widgets/App-BatchRelease.git",
+         "before": "2026-12-29T17:15:01Z"
+      },
+      "Troglodyne-Internet-Widgets/perl-slop-plugin": {
+         "url": "https://github.com/Troglodyne-Internet-Widgets/perl-slop-plugin.git",
+         "before": "2026-12-29T17:15:01Z"
+      }
+   },
+   "original": {
+      "id": 86313,
+      "state": "failed"
+   }
+}

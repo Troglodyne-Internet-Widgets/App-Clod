@@ -482,6 +482,10 @@ Seconds.  A command that runs longer is killed, and fails.
 True to take its standard error into what it printed, so the result, and the
 error it dies with, have both, in the order that it printed them.
 
+=item stdin
+
+What the command reads on its standard input, a string.  Default none.
+
 =item exits
 
 The exit statuses that are success, a list reference.  Default C<[0]>.  So a
@@ -510,7 +514,8 @@ sub run ( $how, @cmd ) {
       : ();
     my @out  = $how->{merge}   ? ( '>&', \$out )                          : ( '>', \$out, '2>', \$err );
     my @time = $how->{timeout} ? ( IPC::Run::timeout( $how->{timeout} ) ) : ();
-    my $ran  = eval { IPC::Run::run( \@cmd, @init, '<', \undef, @out, @time ); 1 };
+    my $in   = $how->{stdin};
+    my $ran  = eval { IPC::Run::run( \@cmd, @init, '<', \$in, @out, @time ); 1 };
     my $exit = $? >> 8;
     my $ok   = $ran && List::Util::any { $_ == $exit } @{ $how->{exits} // [0] };
     my $said = $how->{merge} ? $out : $err;

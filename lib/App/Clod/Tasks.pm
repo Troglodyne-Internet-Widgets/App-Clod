@@ -126,7 +126,8 @@ C<($job, $config, $code, @args)>.  Runs the task, unless an outage holds it.
 If GitHub refuses the token, it starts a GitHub outage, and the job waits
 through C<hold> in place of failing.  When the task returns and the job
 L</turned_out_fine>, it discards the transcripts that the claude runs of this
-attempt wrote, as L</run_claude> says.
+attempt wrote, as L</run_claude> says, unless C<keep_evidence> of the
+configuration is true.
 
 Returns Bool: 1 when the task returned, else what L</hold> returns.  Dies
 with the error of the task when the task dies for any reason but a token that
@@ -140,7 +141,7 @@ sub perform ( $job, $config, $code, @args ) {
     return hold($job) if App::Clod::Outage::holding( $job->minion, $job->task );
     my $ok    = eval { $code->( $job, $config, @args ); 1 };
     my $error = $@;
-    evidence( $job, $config )->discard if $ok && turned_out_fine($job);
+    evidence( $job, $config )->discard if $ok && turned_out_fine($job) && !$config->{keep_evidence};
     return 1                           if $ok;
     die $error                         if !App::Clod::GitHub::is_unauthorized($error);
     App::Clod::Outage::begin( $job, github => $error );
