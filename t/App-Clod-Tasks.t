@@ -2404,17 +2404,17 @@ subtest 'the bot runs the tests on the perl of the floor after a run commits' =>
 
     my $file   = $script->( [ $fix, $pass, 1 ] );
     my $passed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
-    is( $passed->{state},               'finished',                                                            'a fix whose tests pass on the perl of the floor finishes' ) or diag Mojo::Util::dumper $passed->{result};
-    is( $passed->{result}{floor_tests}, { perl => 'perl-5.40.5', passed => 1, failing => [], timed_out => 0 }, 'and its result says that the bot ran the tests with that perl, and they passed' );
+    is( $passed->{state},               'finished',                                                                      'a fix whose tests pass on the perl of the floor finishes' ) or diag Mojo::Util::dumper $passed->{result};
+    is( $passed->{result}{floor_tests}, { perl => 'perl-5.40.5', passed => 1, ran => 1, failing => [], timed_out => 0 }, 'and its result says that the bot ran the tests with that perl, and they passed' );
     like( $passed->{notes}{log}, bag { item { message => qr/the\ tests\ pass\ on\ perl-5[.]40[.]5/ }; etc }, 'and the job notes it' );
     is( [ $ran->($file), calls_of('pull')->[0][2]{draft} ], [ 1, undef ], 'after one run, and the pull request is no draft' );
 
     @calls = ();
     $file  = $script->( [ $fix, $fail, 1 ], [ $refixed, $pass, 2 ] );
     my $fixed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
-    is( $fixed->{state},               'finished',                                                            'a fix whose tests fail on the perl of the floor, and which the second run fixes, finishes' ) or diag Mojo::Util::dumper $fixed->{result};
-    is( $ran->($file),                 2,                                                                     'after a second run' );
-    is( $fixed->{result}{floor_tests}, { perl => 'perl-5.40.5', passed => 1, failing => [], timed_out => 0 }, 'and the tests pass after it' );
+    is( $fixed->{state},               'finished',                                                                      'a fix whose tests fail on the perl of the floor, and which the second run fixes, finishes' ) or diag Mojo::Util::dumper $fixed->{result};
+    is( $ran->($file),                 2,                                                                               'after a second run' );
+    is( $fixed->{result}{floor_tests}, { perl => 'perl-5.40.5', passed => 1, ran => 1, failing => [], timed_out => 0 }, 'and the tests pass after it' );
     my $second  = record_of("$file.record-2");
     my $printed = qr/<<<TESTS .* $test .* TESTS>>>/sx;
     like( $second->{prompt},    qr/Triage\ chose .* earlier\ run .* $floor .* -\ $test .* $printed/sx,       'the second run gets the task, and which tests failed on which perl, and what they printed' );
@@ -2424,13 +2424,25 @@ subtest 'the bot runs the tests on the perl of the floor after a run commits' =>
     @calls = ();
     $file  = $script->( [ $fix, $fail, 1 ], [ $fix, $fail, 2 ] );
     my $failed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
-    is( $failed->{state},               'finished',                                                                       'a fix whose tests still fail after the second run does not fail' ) or diag Mojo::Util::dumper $failed->{result};
-    is( $failed->{result}{floor_tests}, { perl => 'perl-5.40.5', passed => 0, failing => ['t/floor.t'], timed_out => 0 }, 'and its result names the test that fails, and the perl' );
+    is( $failed->{state},               'finished',                                                                                 'a fix whose tests still fail after the second run does not fail' ) or diag Mojo::Util::dumper $failed->{result};
+    is( $failed->{result}{floor_tests}, { perl => 'perl-5.40.5', passed => 0, ran => 1, failing => ['t/floor.t'], timed_out => 0 }, 'and its result names the test that fails, and the perl' );
     my $pull = calls_of('pull')->[0][2];
     ok( $pull->{draft}, 'the pull request is a draft' );
     like( $pull->{body}, qr/$draft,\ the\ perl\ of\ the\ floor .* \x60$test\x60/s, 'which says that the tests fail on the perl of the floor, and which' );
     unlike( $pull->{body}, qr/\Q$root\E/, 'and names no path of the host' );
     like( $failed->{notes}{log}, bag { item { message => qr/as\ a\ draft,\ because\ the\ tests\ fail\ on\ $floor/ }; etc }, 'and the job notes why it is a draft' );
+
+    @calls = ();
+    my $prove = $bin->child('prove')->slurp;
+    $bin->child('prove')->spew(qq{die "Can't locate App/Bogus.pm in \\\@INC\\n";\n});
+    $file = $script->( [ $fix, $fail, 1 ], [ $fix, $pass, 2 ] );
+    my $broken = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    $bin->child('prove')->spew($prove);
+    is( [ $broken->{state}, $ran->($file), $broken->{result}{floor_tests} ], [ 'finished', 1, { perl => 'perl-5.40.5', passed => 0, ran => 0, failing => [], timed_out => 0 } ], 'a perl that cannot run prove gives the run no second try, because the change is not at fault' ) or diag Mojo::Util::dumper $broken->{result};
+    my $broken_pull = calls_of('pull')->[0][2];
+    ok( $broken_pull->{draft}, 'but the pull request is a draft' );
+    like( $broken_pull->{body},  qr/could\ not\ run\ its\ tests\ on\ $floor/,                                                 'which says that the bot could not run the tests on the perl of the floor' );
+    like( $broken->{notes}{log}, bag { item { message => qr/could\ not\ run\ the\ tests\ on\ $floor .* App\/Bogus/s }; etc }, 'and the job notes what prove printed' );
 
     # An answer to a review on that branch, whose tests also fail twice.
     @calls = ();

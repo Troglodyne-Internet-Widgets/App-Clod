@@ -3773,7 +3773,10 @@ C<floor>.  The job runs the tests of the spoke on that perl, as
 L</floor_tests> does.  If they fail, it gives the agent one more claude run,
 with C<%run>, the arguments of the first run, and a prompt that is the first
 prompt and F<share/prompts/floor-failed.md>, which holds the end of what the
-tests printed.  The second run is a new session, because
+tests printed.  When prove did not get to the end of the tests, and did not
+time out, the fault is in the perl and not in the change.  Then the run gets
+no second try, and the job goes on with what the tests found.  The second run
+is a new session, because
 L<App::Clod::Claude> cannot resume one, so it gets the whole task again.
 Then the job runs the tests again.
 
@@ -3797,7 +3800,7 @@ run will retry the job, as L</run_claude> says, so the caller returns at once.
 sub floor_check ( $job, $config, $tree, $first, $run ) {
     my $floor = $first->{floor} // return { outcome => $first, outcomes => [$first] };
     my ( $tests, $output ) = floor_tests( $job, $floor, $tree, $run->{tmpdir} );
-    return { outcome => $first, outcomes => [$first], ( $tests ? ( tests => $tests ) : () ) } if !$tests || $tests->{passed};
+    return { outcome => $first, outcomes => [$first], ( $tests ? ( tests => $tests ) : () ) } if !$tests || $tests->{passed} || !( $tests->{ran} || $tests->{timed_out} );
     my $failing  = @{ $tests->{failing} } ? join( "\n", map { "- $_" } @{ $tests->{failing} } ) : 'prove names no test that fails.';
     my $again    = run_claude( $job, $config, %$run, prompt => join "\n\n", $run->{prompt}, prompt( 'floor-failed', perl => $floor->{perl}, failing => $failing, output => $output ) ) // return;
     my ($retest) = floor_tests( $job, $again->{floor} // $floor, $tree, $run->{tmpdir} );
@@ -3827,8 +3830,11 @@ A tree with no directory F<t> has no tests, and nothing runs.  The agent
 checks for it, because the worker may not be able to read the clone.
 
 Returns a list: a HashRef and a Str, or nothing when the tree has no F<t>.
-The hash has C<perl>, the name of the perl, C<passed>, a Bool, C<failing>,
-each test file that prove names as failing, and C<timed_out>, a Bool.  The
+The hash has C<perl>, the name of the perl, C<passed>, a Bool, C<ran>, true
+when prove got to the end of the tests and printed its line C<Result:>,
+C<failing>, each test file that prove names as failing, and C<timed_out>, a
+Bool.  A perl that cannot load prove, or a module that prove needs, gives
+C<ran> false.  The
 string is the ends of what prove printed, as L<App::Clod::Claude/ends> keeps
 them.
 
@@ -3852,10 +3858,11 @@ sub floor_tests ( $job, $floor, $tree, $tmpdir ) {
     my $ran     = $claude->as_account_output( "$tree", $FLOOR_TEST_SECONDS, @tmp, "$bin/perl", "$bin/prove", qw{-lr t} );
     my $output  = App::Clod::Claude::ends( $ran->{output}, $FLOOR_OUTPUT_END );
     my @failing = List::Util::uniq( grep { m{\A [\w./-]+ \z} } $ran->{output} =~ m{^ (\S+) \h+ \(Wstat: }mg );
-    my %tests   = ( perl => $perl, passed => $ran->{ok}, failing => \@failing, timed_out => $ran->{timed_out} );
-    if    ( $ran->{ok} )        { log_note( $job, "the tests pass on $perl, the perl of the floor of the spoke" ) }
-    elsif ( $ran->{timed_out} ) { log_note( $job, "the tests on $perl, the perl of the floor of the spoke, did not end in $FLOOR_TEST_SECONDS seconds:\n$output" ) }
-    else                        { log_note( $job, "the tests fail on $perl, the perl of the floor of the spoke: " . ( @failing ? "@failing" : 'prove names no test file' ) . "\n$output" ) }
+    my %tests   = ( perl => $perl, passed => $ran->{ok}, ran => $ran->{output} =~ m{^Result:\ }m ? 1 : 0, failing => \@failing, timed_out => $ran->{timed_out} );
+    if    ( $ran->{ok} )                         { log_note( $job, "the tests pass on $perl, the perl of the floor of the spoke" ) }
+    elsif ( !$tests{ran} && !$ran->{timed_out} ) { log_note( $job, "could not run the tests on $perl, the perl of the floor of the spoke:\n$output" ) }
+    elsif ( $ran->{timed_out} )                  { log_note( $job, "the tests on $perl, the perl of the floor of the spoke, did not end in $FLOOR_TEST_SECONDS seconds:\n$output" ) }
+    else                                         { log_note( $job, "the tests fail on $perl, the perl of the floor of the spoke: " . ( @failing ? "@failing" : 'prove names no test file' ) . "\n$output" ) }
     return ( \%tests, $output );
 }
 
@@ -3879,9 +3886,9 @@ sub floor_failed ($work) {
 =func floor_note
 
 C<(\%tests, $job_id)>, as L</floor_failed> gives them.  The paragraph for the
-pull request when its tests still fail on the perl of the floor.  It says
-that the pull request is a draft, names that perl, says what the bot ran, and
-names each test that fails.  What the tests printed stays in the notes of
+pull request when its tests still fail on the perl of the floor, or when
+prove could not run them there.  It says that the pull request is a draft,
+names that perl, says what the bot ran, and names each test that fails.  What the tests printed stays in the notes of
 the job, because it can name a path of the host.
 
 Returns Str, the paragraph.
@@ -3891,13 +3898,17 @@ Returns Str, the paragraph.
 =cut
 
 sub floor_note ( $tests, $job_id ) {
+    my $perl    = "$tests->{perl}, the perl of the floor of this distribution";
+    my $ran     = 'The bot ran `prove -lr t` with that perl after the run committed';
+    my $printed = "Job $job_id notes what the tests printed.";
+    return join q{ }, "This pull request is a draft, because the bot could not run its tests on $perl.", "$ran, and prove did not get to the end of the tests.", $printed
+      if !$tests->{ran} && !$tests->{timed_out};
     my @failing = @{ $tests->{failing} // [] };
     my $which =
-        $tests->{timed_out} ? "The test run did not end in $FLOOR_TEST_SECONDS seconds. Job $job_id notes what the tests printed."
+        $tests->{timed_out} ? "The test run did not end in $FLOOR_TEST_SECONDS seconds. $printed"
       : @failing            ? 'These tests fail: ' . files_named(@failing) . q{.}
-      :                       "prove names no test that fails. Job $job_id notes what the tests printed.";
-    return join q{ }, "This pull request is a draft, because its tests fail on $tests->{perl}, the perl of the floor of this distribution.",
-      'The bot ran `prove -lr t` with that perl after the run committed, and then gave the run one more try to fix the tests.', $which;
+      :                       "prove names no test that fails. $printed";
+    return join q{ }, "This pull request is a draft, because its tests fail on $perl.", "$ran, and then gave the run one more try to fix the tests.", $which;
 }
 
 =func prerequisites_env
