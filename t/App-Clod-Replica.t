@@ -129,6 +129,7 @@ subtest 'evaluate' => sub {
           *"claude --version"*) echo '9.9 (Claude Code)' ;;
           *"clod eval"*) echo '[{"task":"spoke_fix","state":"finished"}]' ;;
           "cp "*) for last; do :; done; mkdir -p "\$last"; touch "\$last/copied" ;;
+          "rm "*) if [ -e '$tmp/rm-fails' ]; then echo still stopping >&2; exit 1; fi ;;
         esac
         EOF
     local @App::Clod::Replica::PODMAN = ("$podman");
@@ -153,6 +154,14 @@ subtest 'evaluate' => sub {
     like( ( split m{\n}, $seen )[-1], qr{\Arm\ --force\ clod-replica-run-},       'and it removes the container at the end' );
 
     like( dies { App::Clod::Replica::evaluate( "$fixture", "$out", { token => 'the token' } ) }, qr{is\ not\ empty}, 'it dies when the out directory is not empty' );
+
+    Mojo::File->new( "$tmp", 'rm-fails' )->touch;
+    my $stuck;
+    my $why    = qr{still\ stopping};
+    my $cannot = qr{could\ not\ remove\ the\ container};
+    like( warning { $stuck = App::Clod::Replica::evaluate( "$fixture", "$out-stuck", { token => 'the token' } ) }, qr{$cannot\ clod-replica-run-\d+:\ .*$why}s, 'a container that podman cannot remove is a warning' );
+    is( Mojo::JSON::decode_json( Mojo::File->new("$out-stuck/result.json")->slurp ), $stuck, 'and the result of the jobs is still returned and written' );
+    Mojo::File->new( "$tmp", 'rm-fails' )->remove;
 
     $log->remove;
     my $kept = App::Clod::Replica::evaluate( "$fixture", "$out-kept", { token => 'the token', keep => 1 } );
