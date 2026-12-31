@@ -217,7 +217,9 @@ declares system packages that the host lacks, with an Install packages
 button.  With no button: each part of the check that failed, so that the bot
 cannot tell whether that part is up to date, each spoke that declares no
 package of this host for a dependency, and each test of a dependency that
-fails, with all of the packages of its spoke there.  While a job for a button
+fails, with all of the packages of its spoke there.  Each series of perl that
+spokes need and the perlbrew root lacks, with the end of the error of its
+build when the last L<App::Clod::Tasks/floor_perls> failed to build it.  While a job for a button
 waits or runs, the item names it, and has no button.
 
 Returns HashRef, each item, as a list.  The list is empty when there is no
@@ -264,6 +266,15 @@ sub self_items ( $self, $minion, $check ) {
         push @items, map { { level => 'warning', text => "$_->{program} fails, and $repo needs it for $_->{dependency}: " . substr( $_->{error}, 0, 300 ) } } @{ $lacks->{failing} // [] };
     }
     push @items, { level => 'warning', text => "The bot cannot tell whether it has the system packages of the spokes: $check->{system_packages_error}" } if $check->{system_packages_error};
+    my $lacks  = $check->{floor_lacks}                                                                 // {};
+    my $floors = %$lacks ? ( App::Clod::Tasks::last_result( $minion, 'floor_perls' ) // {} )->{series} // {} : {};
+    for my $series ( sort keys %$lacks ) {
+        my $count  = @{ $lacks->{$series} };
+        my $failed = ( $floors->{$series} // {} )->{error};
+        my $text   = ( $count == 1 ? '1 spoke needs' : "$count spokes need" ) . " perl $series, which the perlbrew root lacks. A run of such a spoke gets no perl of its floor.";
+        push @items, defined $failed ? { level => 'danger', text => "$text Its build failed: " . substr( $failed, -300 ) } : { level => 'info', text => "$text floor_perls builds it." };
+    }
+    push @items, { level => 'warning', text => "The bot cannot tell whether it has the perl of the floor of each spoke: $check->{floor_lacks_error}" } if $check->{floor_lacks_error};
     return @items;
 }
 
