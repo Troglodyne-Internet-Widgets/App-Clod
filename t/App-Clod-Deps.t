@@ -331,6 +331,8 @@ subtest run => sub {
     is( App::Clod::Deps::run( { exits => [ 0, 2 ] },               @say, 2 ), "out inherited\n", 'with exits, a status among them is success' );
     like( dies { App::Clod::Deps::run( { exits => [ 0, 2 ] }, @say, 1 ) }, qr{\ 1:\ err\n}, 'and one that is not still fails' );
     like( dies { App::Clod::Deps::run( { timeout => 1 }, '/bin/sh', '-c', 'sleep 10' ) }, qr{sleep\ 10:\ .*timeout}i, 'and a command that runs longer than the timeout fails' );
+    is( App::Clod::Deps::run( { stdin => "a secret\n" }, 'cat' ), "a secret\n", 'with stdin, the command reads that string on its standard input' );
+    is( App::Clod::Deps::run( {},                        'cat' ), q{},          'and with none, it reads nothing' );
 };
 
 done_testing;

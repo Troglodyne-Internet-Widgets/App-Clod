@@ -35,6 +35,7 @@ COPY --chown=root:root --chmod=0440 clod.sudoers /etc/sudoers.d/clod
 COPY --chown=root:root --chmod=0644 clod-worker.service /etc/systemd/system/clod-worker.service
 COPY --chown=root:root --chmod=0644 clod-fake-github.service /etc/systemd/system/clod-fake-github.service
 COPY --chown=root:root --chmod=0755 fake-claude /opt/replica/fake-claude
+COPY --chown=root:root --chmod=0755 clod-claude.sh /opt/replica/clod-claude.sh
 COPY --chown=clod:clod --chmod=0640 clod.conf /opt/replica/clod.conf
 COPY --chown=clod:clod App-Clod /opt/replica/App-Clod
 

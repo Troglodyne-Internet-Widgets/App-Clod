@@ -17,6 +17,7 @@ use Test::MockModule ();
 
 use App::Clod::Deps     ();
 use App::Clod::Evidence ();
+use App::Clod::Tasks    ();
 use App::Clod::Replica();
 use Test::Clod::FakeGitHub ();
 
@@ -67,7 +68,7 @@ subtest 'build' => sub {
     is( $context->child( 'App-Clod', 'committed' )->slurp, "in the worktree\n", 'a worktree of a checkout gives a clone on the branch of the worktree' );
 
     my $names = $context->list->map('basename');
-    is( $names->sort->to_array, [qw{Containerfile clod-fake-github.service clod-worker.service clod.conf clod.sudoers fake-claude}], 'beside each file of share/replica' );
+    is( $names->sort->to_array, [qw{Containerfile clod-claude.sh clod-fake-github.service clod-worker.service clod.conf clod.sudoers fake-claude}], 'beside each file of share/replica' );
 
     like( dies { App::Clod::Replica::build(undef) }, qr{\AThere\ is\ no\ checkout\ to\ build\ the\ replica\ from\n\z}, 'it dies with no checkout' );
     $podman->spew("#!/bin/sh\necho no space >&2\nexit 1\n");
@@ -105,6 +106,56 @@ subtest 'run' => sub {
     Mojo::File->new( "$tmp", 'eval-fails' )->touch;
     like( dies { App::Clod::Replica::run("$fixture") }, qr{no\ worker}, 'it dies with what podman said when the job cannot run' );
     like( ( split m{\n}, $log->slurp )[-1],             qr{\Arm\ },     'and still removes the container' );
+};
+
+subtest 'evaluate' => sub {
+    my $fixture = Mojo::File->new( "$tmp", 'eval-fixture' )->make_path;
+    $fixture->child('job.json')->spew('{"task":"spoke_fix","args":[{}]}');
+    my $out = Mojo::File->new( "$tmp", 'eval-out' );
+    like( dies { App::Clod::Replica::evaluate( "$fixture", "$out", {} ) }, qr{\AThere\ is\ no\ Claude\ token\n\z}, 'it dies with no token' );
+
+    # A podman that records each command and what it read, and answers as run's does.
+    my $log     = Mojo::File->new( "$tmp", 'podman-eval.log' );
+    my $stdin   = Mojo::File->new( "$tmp", 'podman-eval.stdin' );
+    my $podman  = Mojo::File->new( "$tmp", 'podman-eval' );
+    my $program = Mojo::File->new( "$tmp", 'claude' )->spew("#!/bin/sh\n")->chmod( oct '0755' );
+    $podman->spew(<<~"EOF")->chmod( oct '0755' );
+        #!/bin/sh
+        printf '%s\\n' "\$*" >> '$log'
+        case "\$*" in
+          *"exec -i"*) cat >> '$stdin' ;;
+          *"cat /tmp/marketplaces"*) echo Owner/market ;;
+          *"cat /tmp/plugins"*) echo one\@market ;;
+          *"claude --version"*) echo '9.9 (Claude Code)' ;;
+          *"clod eval"*) echo '[{"task":"spoke_fix","state":"finished"}]' ;;
+          "cp "*) for last; do :; done; mkdir -p "\$last"; touch "\$last/copied" ;;
+        esac
+        EOF
+    local @App::Clod::Replica::PODMAN = ("$podman");
+
+    my $result = App::Clod::Replica::evaluate( "$fixture", "$out", { token => 'the token', programs => ["$program"], model => 'test-model' } );
+    is( $result, { jobs => [ { task => 'spoke_fix', state => 'finished' } ], calls => [], repos => {}, claude => '9.9 (Claude Code)' }, 'it returns the jobs, the calls, the repos and the version of claude' );
+    is( Mojo::JSON::decode_json( $out->child('result.json')->slurp ), $result, 'and writes the same into result.json of the out directory' );
+    ok( -e $out->child( 'remote', 'copied' ) && -e $out->child( 'evidence', 'copied' ), 'beside the remote and the evidence that it copied out of the container' );
+    is( $stdin->slurp, 'the token', 'the token reaches the container on the standard input' );
+    my $seen = $log->slurp;
+    unlike( $seen, qr{the\ token}, 'and on no argument list' );
+    my ($start) = grep { m{\Arun\ } } split m{\n}, $seen;
+    unlike( $start, qr{--network}, 'the container has the network, for the API of claude' );
+    like( $start, qr{--volume\ \Q$program\E:/usr/local/bin/claude:ro}, 'and each program, read-only, on the PATH' );
+    like( $seen,  qr{REPLICA_MODEL=test-model},                        'the setup of the agent gets the model' );
+    my $add     = index $seen, 'claude plugin marketplace add Owner/market';
+    my $install = index $seen, 'claude plugin install one@market';
+    ok( $add >= 0 && $install > $add, 'and claude adds each marketplace that the settings declare, then installs each plugin that they enable' );
+    like( $seen,                      qr{setpriv\ [^\n]*claude\ plugin\ install}, 'as the agent' );
+    like( ( split m{\n}, $seen )[-1], qr{\Arm\ --force\ clod-replica-run-},       'and it removes the container at the end' );
+
+    like( dies { App::Clod::Replica::evaluate( "$fixture", "$out", { token => 'the token' } ) }, qr{is\ not\ empty}, 'it dies when the out directory is not empty' );
+
+    $log->remove;
+    my $kept = App::Clod::Replica::evaluate( "$fixture", "$out-kept", { token => 'the token', keep => 1 } );
+    like( $kept->{container}, qr{\Aclod-replica-run-}, 'with keep, it names the container' );
+    unlike( $log->slurp, qr{^rm\ }m, 'and leaves it running' );
 };
 
 subtest 'pinned' => sub {
@@ -245,6 +296,49 @@ subtest 'a job in the replica' => sub {
     like( $job->{result}, { pr => 101, commits => 1, branch => qr{\Aclod/\d+-fix-the-thing\z} }, 'with the branch, the commit and the pull request' );
     my ($pull) = grep { $_->[0] eq 'pull' } @{ $replay->{calls} };
     is( $pull->[2]{title}, 'A title', 'which it opened on the fake GitHub, with the title from the run of claude' );
+};
+
+# The token of an evaluation, end to end in the image: a claude that is a fake
+# for every run, but that the wrapper must give the token that came on stdin.
+subtest 'an evaluation in the replica' => sub {
+    skip_all 'AUTHOR_TESTING builds the image and evaluates a job in it' if !$ENV{AUTHOR_TESTING};
+    App::Clod::Replica::build();
+    my $fixture = Mojo::File->new( "$tmp", 'eval-spoke_fix' )->make_path;
+    Test::Clod::FakeGitHub::seed( $fixture->child('remote')->to_string, 'Replica-Org/replica', 'CLAUDE.md', "# CLAUDE.md\n\nThe spoke of the replica.\n" );
+    $fixture->child('seed')->remove_tree;
+    my %item = ( repo => 'Replica-Org/replica', number => 7, kind => 'fix', is_pr => 0, title => 'Fix the thing!', requester => 'trusted' );
+    $fixture->child('job.json')->spew( Mojo::JSON::encode_json( { task => 'spoke_fix', args => [ { item => \%item, repo => 'Replica-Org/replica', instructions => 'do it' } ], config => { authorized_users => ['trusted'], owners => ['Replica-Org'] } } ) );
+    $fixture->child('github.json')->spew('{}');
+    my $answer = { type => 'result', is_error => Mojo::JSON::false, structured_output => { title => 'A title', summary => 'What changed.' }, total_cost_usd => 0.5, usage => {} };
+    $fixture->child('claude.json')->spew( Mojo::JSON::encode_json( [ { stream => [$answer], commit => 1 } ] ) );
+    my $claude = Mojo::File->new( "$tmp", qw{eval-bin claude} );
+    $claude->dirname->make_path;
+    $claude->spew(<<~'EOF')->chmod( oct '0755' );
+        #!/bin/sh
+        [ "$1" = --version ] && { echo '0.0 (fake)'; exit 0; }
+        [ "$CLAUDE_CODE_OAUTH_TOKEN" = replica-test-token ] || { echo 'claude got the wrong token' >&2; exit 9; }
+        exec /opt/replica/fake-claude "$@"
+        EOF
+
+    my $out    = Mojo::File->new( "$tmp", 'eval-spoke_fix-out' );
+    my $result = App::Clod::Replica::evaluate( "$fixture", "$out", { token => 'replica-test-token', programs => ["$claude"] } );
+    my ($job)  = @{ $result->{jobs} };
+    is( [ @{$job}{qw{task state}} ], [qw{spoke_fix finished}], 'the fix finishes with the claude of the wrapper, which got the token' ) or diag Mojo::Util::dumper $result;
+    is( $result->{claude},           '0.0 (fake)',             'and says which claude ran' );
+    my $branch = $job->{result}{branch} // q{};
+    ok( length( Test::Clod::FakeGitHub::git( q{-C}, $out->child(qw{remote Replica-Org replica.git})->to_string, qw{rev-parse --verify}, $branch ) ), 'the branch that the job pushed is in the remote that it copied out' );
+    ok( -d $out->child('evidence'),                                                                                                                  'beside the evidence' );
+};
+
+subtest unschedule_all => sub {
+    my $minion = Minion->new( SQLite => "sqlite:$tmp/unschedule.db" );
+    App::Clod::Tasks::schedule($minion);
+    ok( $minion->unschedule('inbox'), 'the app makes the schedules' );
+    App::Clod::Tasks::schedule($minion);
+    App::Clod::Replica::unschedule_all($minion);
+    my @left;
+    for my $name ( sort keys %App::Clod::Tasks::SCHEDULES ) { push @left, $name if $minion->unschedule($name) }
+    is( \@left, [], 'and none of them is left after unschedule_all' );
 };
 
 subtest 'replays' => sub {

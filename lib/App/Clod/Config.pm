@@ -113,6 +113,7 @@ our %SCHEMA = (
         spoke_prompt    => { type => 'string',  nullable => 1, default => undef },
         follow_up_max   => { type => 'integer', minimum  => 0, default => 3 },
         create_repos    => { type => 'boolean', default  => 0 },
+        keep_evidence   => { type => 'boolean', default  => 0 },
         restart_units   => list_of( { type => 'string', pattern => "$UNIT_RE" } ),
         local_lib       => { type => 'string', nullable => 1, default => undef },
         agent_lib       => { type => 'string', nullable => 1, default => undef },
@@ -315,6 +316,12 @@ Default F<evidence> in the workspace.  The worker makes it mode 0700, so the
 account of C<run_as>, which shares the group of the workspace, cannot read
 it.  Put it where a rebuild of the host keeps it, beside the Minion
 database, for the evidence to outlive the host.
+
+=item keep_evidence
+
+Whether the transcripts of a job stay also when it turned out fine.  Default
+false.  L<App::Clod::Replica/evaluate> sets it, because the transcripts are
+what an evaluation judges.
 
 =item assets
 

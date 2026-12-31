@@ -774,6 +774,19 @@ subtest 'the evidence of the runs of a job' => sub {
     $minion->reset( { all => 1 } );
 };
 
+subtest 'the evidence that the configuration keeps' => sub {
+    %state = ();
+    @calls = ();
+    my $root = $tmp->child(qw{workspace evidence});
+    $app->clod_config->{keep_evidence} = 1;
+    answer( { title => 'A title', summary => 'What changed.', blocked => q{} }, commit => 1 );
+    my $fine = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'do it' } );
+    is( $fine->{state},                                                                                                 'finished', 'a fix with nothing in its way finishes' ) or diag Mojo::Util::dumper $fine->{result};
+    is( scalar @{ App::Clod::Evidence->new( root => "$root", job => $fine->{id}, attempt => $fine->{retries} )->runs }, 1,          'and keeps its transcript when keep_evidence is true' );
+    delete $app->clod_config->{keep_evidence};
+    $minion->reset( { all => 1 } );
+};
+
 subtest telemetry_attributes => sub {
     my sub attributes ( $notes, $otel ) {
         my $id  = $minion->enqueue( spoke_fix => [ {} ], { notes => $notes } );

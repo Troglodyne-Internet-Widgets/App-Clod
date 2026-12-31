@@ -22,6 +22,7 @@ use App::Clod           ();
 use App::Clod::Deps     ();
 use App::Clod::Evidence ();
 use App::Clod::Spoke    ();
+use App::Clod::Tasks    ();
 
 # podman, found on the PATH.  A test points it at a fake.  This is the CLI and
 # not the REST API, because the API needs a podman service running as the
@@ -77,13 +78,17 @@ PERL5LIB=/opt/replica/perl5/lib/perl5 /opt/replica/perl/bin/perl -MMojo::File -M
 '
 EOF
 
-# As the worker: queue each job of prior in the fixture, then its job, each
-# when no job is left to run, and print each job as JSON, on the last line.
+# As the worker: remove the schedules, which each load of the app makes, so
+# that no sweep keeps a job left to run, then queue each job of prior in the
+# fixture, then its job, each when no job is left to run, and print each job
+# as JSON, on the last line.
 # JOB_TIMEOUT is replaced with $JOB_TIMEOUT, because clod eval keeps its own
 # arguments in @ARGV.
 my $WAIT = <<'EOF';
 my $job = Mojo::JSON::decode_json( Mojo::File->new(q{/opt/replica/fixture/job.json})->slurp );
 my $minion = app->minion;
+require App::Clod::Replica;
+App::Clod::Replica::unschedule_all($minion);
 my $deadline = time + JOB_TIMEOUT;
 for my $next ( @{ $job->{prior} // [] }, $job ) {
     $minion->enqueue( $next->{task}, $next->{args} // [], $next->{options} // {} );
@@ -96,6 +101,42 @@ my $jobs = $minion->jobs;
 my @all;
 while ( my $info = $jobs->next ) { unshift @all, $info }
 say Mojo::JSON::encode_json( \@all );
+EOF
+
+# As root in the container, for evaluate: the Claude token from the standard
+# input, where only the agent can read it, as the clod recipe keeps it.
+our $TOKEN = 'umask 0377; cat > /opt/replica/agents/clod-agent/.claude-token; chown clod-agent:clod-agent /opt/replica/agents/clod-agent/.claude-token';
+
+# A command as the agent, in its home, without the git configuration of the
+# system, whose insteadOf would take the marketplaces of the plugins from the
+# remote of the fixture.
+our @AS_AGENT = qw{setpriv --reuid clod-agent --regid clod-agent --init-groups env HOME=/opt/replica/agents/clod-agent GIT_CONFIG_NOSYSTEM=1 PATH=/usr/local/bin:/usr/bin:/bin};
+
+# As root in the container, for evaluate: the files of the home of the agent
+# from the fixture, the sources of the marketplaces that its settings declare
+# into /tmp/marketplaces, the plugins that they enable into /tmp/plugins, and
+# a clod.conf whose claude is the wrapper that reads the token, with the model
+# of REPLICA_MODEL, and that keeps the evidence of every job.
+my $AGENT = <<'EOF';
+if [ -d /fixture/agent ]; then cp -R /fixture/agent/. /opt/replica/agents/clod-agent/; fi
+chown -R clod-agent:clod-agent /opt/replica/agents/clod-agent
+PERL5LIB=/opt/replica/perl5/lib/perl5 /opt/replica/perl/bin/perl -MMojo::File -MMojo::JSON -e '
+    my $file = Mojo::File->new(q{/opt/replica/agents/clod-agent/.claude/settings.json});
+    my $settings = -e $file ? Mojo::JSON::decode_json( $file->slurp ) : {};
+    my $plugins  = $settings->{enabledPlugins} // {};
+    my $markets  = $settings->{extraKnownMarketplaces} // {};
+    my @sources  = map { my $s = $markets->{$_}{source} // {}; $s->{repo} // $s->{url} // $s->{path} // () } sort keys %$markets;
+    Mojo::File->new(q{/tmp/marketplaces})->spew( join q{}, map { "$_\n" } @sources );
+    print map { "$_\n" } grep { $plugins->{$_} } sort keys %$plugins;
+' > /tmp/plugins
+PERL5LIB=/opt/replica/perl5/lib/perl5 /opt/replica/perl/bin/perl -MMojo::File -MMojo::Util -e '
+    my $conf = Mojo::File->new(q{/opt/replica/clod.conf});
+    my $base = do "$conf" or die "$conf: $@ $!";
+    my $model = $ENV{REPLICA_MODEL};
+    $base->{claude} = { %{ $base->{claude} // {} }, bin => q{/opt/replica/clod-claude.sh}, length $model ? ( model => $model ) : () };
+    $base->{keep_evidence} = 1;
+    $conf->spew( Mojo::Util::dumper($base) );
+'
 EOF
 
 =func build
@@ -181,6 +222,121 @@ and when the jobs do not finish in C<$JOB_TIMEOUT> seconds.
 =cut
 
 sub run ($fixture) {
+    return in_container(
+        $fixture,
+        [qw{--network none}],
+        undef,
+        sub ( $name, $podman, $job ) { return jobs_of( $name, $podman, $JOB_TIMEOUT ) },
+    );
+}
+
+=func evaluate
+
+C<($fixture, $out, \%how)>.  Runs the job of the fixture C<$fixture> as
+L</run> does, but with the real C<claude> in place of the fake, so that a
+change of the bot can be judged by what an agent does with it.  C<%how> has:
+
+=over
+
+=item token
+
+The Claude token of the agent.  It reaches the container on the standard
+input of C<podman exec>, and never in an argument list or an environment,
+and goes to F<.claude-token> of the agent, mode 0400.  There
+F<clod-claude.sh> of F<share/replica> reads it, as the wrapper of the clod
+recipe of trog-provisioner reads it on the host.  Required.
+
+=item programs
+
+The paths of the programs that the agent runs and the image lacks, such as
+C<claude> and C<rtk>.  Each goes, read-only, into F</usr/local/bin> of the
+container, under the name of the path.  Each must run on Ubuntu with no
+other file of the host, as a single binary does.
+
+=item model
+
+The C<model> of C<claude> in F<clod.conf>, or undef for the default.
+
+=item timeout
+
+Seconds that the jobs may take, default C<$JOB_TIMEOUT>.
+
+=item keep
+
+True to leave the container running after the jobs, for a person to look at
+what they left, and to put its name in C<container> of the result.  Remove it
+with C<podman rm --force>.
+
+=back
+
+The fixture is as L</run> takes it, without F<claude.json>.  It can also have
+F<agent>, the files of the home of the agent, such as
+F<.claude/settings.json>, as L<Provisioner::Recipe::claude> installs them.
+Before the jobs run, claude adds each marketplace that those settings declare,
+because C<claude plugin install> does not, and installs each plugin that they
+enable, for the agent.  The container has the network, because claude needs the API.
+GitHub is still the fake, and git still takes each URL of GitHub from the
+remote of the fixture, so no job reaches GitHub.
+
+After the jobs, C<$out>, which must be missing or empty, gets three things:
+F<remote>, the bare repositories as the jobs left them, with each branch that
+they pushed; F<evidence>, the transcript of each run of claude, as
+L<App::Clod::Evidence> writes it; and F<result.json>, the hash that this
+returns.  That is the hash of L</run>, with C<claude>, what
+C<claude --version> printed in the container.  Dies as L</run> dies, and when
+C<token> is empty or C<$out> is not empty.  When the jobs fail, F<remote> and
+F<evidence> are still copied out.
+
+    my $result = App::Clod::Replica::evaluate( 't/data/evals/harness_fix', '/bogus/out', { token => $token, programs => ['/bogus/bin/claude'] } );
+
+=cut
+
+sub evaluate ( $fixture, $out, $how ) {
+    my $token = $how->{token} // q{};
+    die "There is no Claude token\n" if $token eq q{};
+    $out = Mojo::File->new($out);
+    die "$out is not empty\n" if -e $out && $out->list( { dir => 1, hidden => 1 } )->size;
+    $out->make_path;
+    my @programs;
+    for my $program ( @{ $how->{programs} // [] } ) {
+        my $path = Mojo::File->new($program);
+        push @programs, '--volume', $path->realpath . ':/usr/local/bin/' . $path->basename . ':ro';
+    }
+    my $result = in_container(
+        $fixture,
+        \@programs,
+        $how->{keep},
+        sub ( $name, $podman, $job ) {
+            $podman->( { stdin => $token }, qw{exec -i}, $name, qw{sh -ec}, $TOKEN );
+            $podman->( {}, qw{exec -e}, 'REPLICA_MODEL=' . ( $how->{model} // q{} ), $name, qw{sh -ec}, $AGENT );
+            for my $market ( grep { m{\S} } split m{\n}, $podman->( {}, 'exec', $name, qw{cat /tmp/marketplaces} ) ) {
+                $podman->( { timeout => $TIMEOUT }, 'exec', $name, @AS_AGENT, qw{claude plugin marketplace add}, $market );
+            }
+            for my $plugin ( grep { m{\S} } split m{\n}, $podman->( {}, 'exec', $name, qw{cat /tmp/plugins} ) ) {
+                $podman->( { timeout => $TIMEOUT }, 'exec', $name, @AS_AGENT, qw{claude plugin install}, $plugin );
+            }
+            my $version = $podman->( {}, 'exec', $name, @AS_AGENT, qw{claude --version} );
+            chomp $version;
+            my $jobs  = eval { jobs_of( $name, $podman, $how->{timeout} // $JOB_TIMEOUT ) };
+            my $error = $@;
+            $podman->( {}, 'cp',   "$name:/opt/replica/fixture/remote",      "$out/remote" );
+            $podman->( {}, 'exec', $name,                                    qw{mkdir -p /opt/replica/clod-state/evidence} );
+            $podman->( {}, 'cp',   "$name:/opt/replica/clod-state/evidence", "$out/evidence" );
+            die $error if !$jobs;
+            return { %$jobs, claude => $version };
+        },
+    );
+    $out->child('result.json')->spew( $JSON->encode($result) );
+    return $result;
+}
+
+# Runs $body in a container of the image for the fixture $fixture, with the
+# arguments @$run of podman run, after the setup that each job needs, and
+# removes the container whatever $body dies of, unless $keep is true, when the
+# result names it in container.  $body gets the name of the
+# container, the podman to run and the job of the fixture.  Returns what $body
+# returns, with repos, the commits of the repos of the fixture.
+sub in_container ( $fixture, $run, $keep, $body ) {
     $fixture = Mojo::File->new($fixture)->to_abs;
     die "There is no job in $fixture\n" if !-e "$fixture/job.json";
     my $job    = Mojo::JSON::decode_json( $fixture->child('job.json')->slurp );
@@ -188,21 +344,50 @@ sub run ($fixture) {
     my $repos  = pinned( "$remote", $job->{repos} // {} );
     my $perl   = $Config::Config{prefix};
     my $name   = "clod-replica-run-$$";
-    my $podman = sub ( $timeout, @cmd ) { App::Clod::Deps::run( { merge => 1, timeout => $timeout }, @PODMAN, @cmd ) };
-    $podman->( 300, qw{run --detach --systemd=always --network none --name}, $name, '--volume', "$perl:$perl:ro", '--volume', "$fixture:/fixture:ro", '--volume', "$remote:/remote:ro", $IMAGE );
+    my $podman = sub ( $how, @cmd ) { App::Clod::Deps::run( { merge => 1, timeout => 300, %$how }, @PODMAN, @cmd ) };
+    $podman->( {}, qw{run --detach --systemd=always}, @$run, '--name', $name, '--volume', "$perl:$perl:ro", '--volume', "$fixture:/fixture:ro", '--volume', "$remote:/remote:ro", $IMAGE );
     my $result = eval {
-        $podman->( 300, 'exec', $name, @RUNNING );
-        $podman->( 300, 'exec', $name, qw{sh -ec}, $SETUP );
-        $podman->( 300, 'exec', $name, qw{systemctl start clod-fake-github clod-worker} );
-        my $out   = $podman->( $JOB_TIMEOUT + 300, 'exec', $name, @AS_WORKER, qw{/opt/replica/perl/bin/perl -Ilib script/clod eval}, $WAIT =~ s{JOB_TIMEOUT}{$JOB_TIMEOUT}gr );
-        my $last  = ( split m{\n}, $out )[-1]                                                          // q{};
-        my $calls = eval { $podman->( 300, 'exec', $name, qw{cat /opt/replica/fixture/calls.jsonl} ) } // q{};
-        { jobs => Mojo::JSON::decode_json($last), calls => Mojo::JSON::decode_json( '[' . join( q{,}, split m{\n}, $calls ) . ']' ), repos => $repos };
+        $podman->( {}, 'exec', $name, @RUNNING );
+        $podman->( {}, 'exec', $name, qw{sh -ec}, $SETUP );
+        $podman->( {}, 'exec', $name, qw{systemctl start clod-fake-github} );
+        my $got = $body->( $name, $podman, $job );
+        $got->{repos} = $repos;
+        $got;
     };
     my $error = $@;
-    $podman->( 300, 'rm', '--force', $name );
+    return { %$result, container => $name } if $keep && $result;
+    $podman->( {}, 'rm', '--force', $name );
     die $error if !$result;
     return $result;
+}
+
+# Starts the worker in the container $name, waits $timeout seconds at most for
+# the jobs of the fixture as $WAIT does, and returns jobs and calls, as run
+# returns them.
+sub jobs_of ( $name, $podman, $timeout ) {
+    $podman->( {}, 'exec', $name, qw{systemctl start clod-worker} );
+    my $out   = $podman->( { timeout => $timeout + 300 }, 'exec', $name, @AS_WORKER, qw{/opt/replica/perl/bin/perl -Ilib script/clod eval}, $WAIT =~ s{JOB_TIMEOUT}{$timeout}gr );
+    my $last  = ( split m{\n}, $out )[-1]                                                         // q{};
+    my $calls = eval { $podman->( {}, 'exec', $name, qw{cat /opt/replica/fixture/calls.jsonl} ) } // q{};
+    return { jobs => Mojo::JSON::decode_json($last), calls => Mojo::JSON::decode_json( '[' . join( q{,}, split m{\n}, $calls ) . ']' ) };
+}
+
+=func unschedule_all
+
+C<($minion)>.  Removes each schedule of L<App::Clod::Tasks/schedule> from
+C<$minion>, so that no sweep queues a job while a replica waits for the jobs
+of a fixture.  Each load of the app makes them again, so the wait of L</run>
+calls this after its own load.
+
+Returns nothing.
+
+    App::Clod::Replica::unschedule_all( app->minion );
+
+=cut
+
+sub unschedule_all ($minion) {
+    for my $name ( sort keys %App::Clod::Tasks::SCHEDULES ) { $minion->unschedule($name) }
+    return;
 }
 
 =func replays
@@ -398,8 +583,9 @@ sub scripted_run ($transcript) {
 
 A replica is a container that is one host of the bot: the two accounts of
 the clod recipe of trog-provisioner, its workspace, its sudoers file and its
-worker unit, each with the same modes, groups and umask.  It holds no token.
-So the worker of a replica can run a job of a checkout that the agent
+worker unit, each with the same modes, groups and umask.  The image holds no
+token, and only a container of L</evaluate> gets one, from its caller.  So the
+worker of a replica can run a job of a checkout that the agent
 changed, and a fault of the modes or the accounts shows there as it does on
 the host.
 
