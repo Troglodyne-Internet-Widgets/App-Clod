@@ -72,6 +72,7 @@ our %TASKS = (
     assets_fetch       => \&assets_fetch,
     packages_install   => \&packages_install,
     packages_restore   => \&packages_restore,
+    floor_perls        => \&floor_perls,
 );
 
 # Each Minion schedule: its cron line and its task.
@@ -85,6 +86,7 @@ our %SCHEDULES = (
     releases => [ '47 * * * *',   'release_sweep' ],
     loc      => [ '53 * * * *',   'loc_sweep' ],
     self     => [ '7,37 * * * *', 'self_check' ],
+    floors   => [ '23 * * * *',   'floor_perls' ],
 );
 our %SCHEDULED = map { $_->[1] => 1 } values %SCHEDULES;
 
@@ -238,7 +240,8 @@ sub hold ($job) {
 
 C<($minion)>.  Creates or updates the Minion schedules of C<inbox_poll>,
 C<harness_scan>, C<assigned_sweep>, C<activity_sweep>, C<spoke_sweep>,
-C<upstream_sweep>, C<release_sweep>, C<loc_sweep> and C<self_check>.
+C<upstream_sweep>, C<release_sweep>, C<loc_sweep>, C<self_check> and
+C<floor_perls>.
 
     App::Clod::Tasks::schedule( $app->minion );
 
@@ -3693,21 +3696,25 @@ sub spoke_deps ( $job, $config, $tree ) {
 =func prepare_floor_perl
 
 C<($job, $config, $tree)>.  The perl of the floor of the spoke in C<$tree>,
-as L<App::Clod::Deps/perl_floor> reads it, in C<perlbrew_root>.  It builds the perl
-when the root has none, as L<App::Clod::Deps/build_perl> does, and installs
-into it what the spoke needs, as L<App::Clod::Deps/install_floor> does with
-C<agent_lib> and C<harness_lib>, after L</spoke_deps>.  The job notes what it
-installed, and an install that fails, and the perl is still returned with
-what it has.  It makes C<perlbrew_root> mode 0750, as L</spoke_deps> makes
-its lib, so the run can read the perls and the agent cannot write them.
+as L<App::Clod::Deps/perl_floor> reads it, in C<perlbrew_root>, as
+L<App::Clod::Deps/found_perl> finds it.  It builds no perl, because a build
+takes many minutes, and the job would wait for it before claude starts.  When
+the root lacks the perl, the job notes that, and queues L</floor_perls>,
+unless one waits or runs already, and the run goes on without a perl of the
+floor.  With the perl, it installs into it what the spoke needs, as
+L<App::Clod::Deps/install_floor> does with C<agent_lib> and C<harness_lib>,
+after L</spoke_deps>.  The job notes what it installed, and an install that
+fails, and the perl is still returned with what it has.  It makes
+C<perlbrew_root> mode 0750, as L</spoke_deps> makes its lib, so the run can
+read the perls and the agent cannot write them.
 
 Returns HashRef or nothing: C<root>, the perlbrew root, and C<perl>, the name
 of the perl in it, such as C<perl-5.40.5>.  Nothing when F<clod.conf> names
-no root, when the spoke names no floor, and when the floor is of the series
-of the perl of the worker, which the C<PATH> of the run has already.  Dies
-before it builds anything when the agent could change the root, as
-L<App::Clod::Spoke/exposed> says, because the worker runs what is in it, and as
-L<App::Clod::Deps/build_perl> dies.
+no root, when the spoke names no floor, when the floor is of the series of the
+perl of the worker, which the C<PATH> of the run has already, and when the
+root lacks the perl.  Dies before it installs anything when the agent could
+change the root, as L<App::Clod::Spoke/exposed> says, because the worker runs
+what is in it.
 
     my $floor = App::Clod::Tasks::prepare_floor_perl( $job, $config, $tree );
 
@@ -3718,13 +3725,169 @@ sub prepare_floor_perl ( $job, $config, $tree ) {
     my $floor = App::Clod::Deps::perl_floor("$tree") // return;
     my $why   = worker_dir($root);
     die "No perl is built in $root, because $why\n" if defined $why;
-    my $perl      = App::Clod::Deps::build_perl( $root, $floor ) // return;
+    return                                          if App::Clod::Deps::own_series($floor);
+    my $perl = App::Clod::Deps::found_perl( $root, $floor );
+    if ( !defined $perl ) {
+        my $minion = $job->minion;
+        my $series = App::Clod::Deps::series_floor($floor);
+        log_note( $job, "the root has no perl $series, the floor of the spoke, so the run gets none, and floor_perls builds it" );
+        $minion->enqueue('floor_perls') if !pending_job( $minion, 'floor_perls' );
+        return;
+    }
     my @installed = eval {
         App::Clod::Deps::install_floor( $root, $perl, $tree, grep { defined } @$config{qw{agent_lib harness_lib}} );
     };
     log_note( $job, "could not install the prerequisites of the spoke into $perl: " . ( split m{\n}, $@ )[0] ) if $@;
     log_note( $job, "installed @installed into $perl" )                                                        if @installed;
     return { root => $root, perl => $perl };
+}
+
+=func floor_series
+
+C<($minion, $config)>.  The series of perl that the spokes need, each the floor
+of a spoke, as L<App::Clod::Deps/perl_floor> reads it in the reference
+worktree of the spoke, which L</refresh_references> keeps at the default
+branch.  So it reads what a person merged, and no branch of the bot.
+
+Returns two hash references.  The first maps each series, as
+L<App::Clod::Deps/series_floor> writes it, such as C<5.014>, to the
+C<Owner/Name> of each spoke that needs it, sorted.  The second maps each spoke
+whose floor it cannot read to the reason: it has no reference worktree yet, or
+its F<prereqs.yml> does not parse.  A spoke that names no floor is in neither.
+
+    my ( $need, $errors ) = App::Clod::Tasks::floor_series( $minion, $config );
+
+=cut
+
+sub floor_series ( $minion, $config ) {
+    my ( %need, %errors );
+    for my $repo ( @{ spokes( $minion, $config ) } ) {
+        my $ref = spoke( $config, $repo )->reference;
+        if ( !-d $ref ) {
+            $errors{$repo} = 'it has no reference worktree yet';
+            next;
+        }
+        my $floor = eval { App::Clod::Deps::perl_floor("$ref") };
+        $errors{$repo} = ( split m{\n}, $@ )[0] if $@;
+        push @{ $need{ App::Clod::Deps::series_floor($floor) } }, $repo if defined $floor;
+    }
+    return ( \%need, \%errors );
+}
+
+=func floor_perls
+
+Hourly, and after a run whose spoke needs a perl that the root lacks, as
+L</prepare_floor_perl> queues it.  Builds in C<perlbrew_root> the perl of each
+series that the spokes need, as L</floor_series> lists them, and that the root
+lacks, as L<App::Clod::Deps/build_perl> does.  So a spoke job never builds a
+perl, and finds the perl there, as L<App::Clod::Deps/found_perl> does.
+
+A build takes many minutes.  So a job builds at most one series, the one that
+the most spokes need first, and queues the next job when more are missing,
+unless one waits or runs already.  A series whose build failed is not built
+again for a day after the failure, and each job keeps the failure from the
+last result until then.  So one series that never builds does not hold back
+the others, and does not run a build every hour.  Only one job builds at a
+time.  Another job retries in ten minutes, so it reads the result of the job
+that built.
+
+Its result has C<checked_at>, C<errors>, from L</floor_series>, and C<series>,
+a hash of each series to C<spokes>, those that need it, and C<state>:
+
+=over
+
+=item unneeded
+
+The series of the perl of the worker, which the C<PATH> of a run has already.
+
+=item present
+
+The root has it, as C<perl>, its name, such as C<perl-5.40.5>.
+
+=item built
+
+This job built it, as C<perl>.
+
+=item failed
+
+Its build failed, at C<failed_at>, with C<error>, the end of the error, where
+perlbrew says what went wrong.
+
+=item missing
+
+The root lacks it, and a later job builds it.
+
+=back
+
+With no C<perlbrew_root>, C<series> and C<errors> are empty.  Dies when the
+agent could change the root, as L</prepare_floor_perl> does.
+
+Returns Bool, what C<finish> of L<Minion::Job> returns, or nothing when the
+job retries because another one builds.
+
+    my $ok = App::Clod::Tasks::floor_perls( $job, $config );
+
+=cut
+
+# How long a series whose build failed waits for the next build, how long a
+# job waits while another builds, and how much of the end of an error the
+# result keeps.
+our $FLOOR_RETRY_SECONDS = $DAY;
+my $FLOOR_WAIT_SECONDS = 600;
+my $FLOOR_ERROR_CHARS  = 1000;
+
+# The work of floor_perls under its guard: what finish returned, and the
+# series that are still missing, or nothing when the job retries.  The guard
+# lives as long as this sub runs, so the lock is gone before the next job.
+my sub floor_build ( $job, $config ) {    ## no critic (Subroutines::ProhibitSingleUseLexicalSubs) its return ends the guard
+    my $minion = $job->minion;
+    my $guard  = $minion->guard( 'floor_perls', $App::Clod::Deps::PERL_TIMEOUT + $HOUR );
+    return retry_after( $job, $FLOOR_WAIT_SECONDS ) if !$guard;
+    my $before = ( last_result( $minion, 'floor_perls' ) // {} )->{series} // {};
+    prune_history( $minion, q{floor_perls} );
+    my $root = $config->{perlbrew_root} // return $job->finish( { checked_at => time, series => {}, errors => {} } );
+    my $why  = worker_dir($root);
+    die "No perl is built in $root, because $why\n" if defined $why;
+    my ( $need, $errors ) = floor_series( $minion, $config );
+    my %spokes = map { $_ => scalar @{ $need->{$_} } } keys %$need;
+    my ( %series, @missing );
+
+    for my $floor ( sort { -$spokes{$a} <=> -$spokes{$b} || $a cmp $b } keys %$need ) {
+        my %entry = ( spokes => $need->{$floor} );
+        my $was   = $before->{$floor} // {};
+        my $perl  = App::Clod::Deps::found_perl( $root, $floor );
+        if    ( App::Clod::Deps::own_series($floor) ) { $series{$floor} = { %entry, state => 'unneeded' } }
+        elsif ( defined $perl ) { $series{$floor} = { %entry, state => 'present', perl => $perl } }
+        elsif ( ( $was->{state} // q{} ) eq 'failed' && time - $was->{failed_at} < $FLOOR_RETRY_SECONDS ) {
+            $series{$floor} = { %entry, state => 'failed', %$was{qw{error failed_at}} };
+        }
+        else {
+            push @missing, $floor;
+            $series{$floor} = { %entry, state => 'missing' };
+        }
+    }
+    if ( defined( my $floor = shift @missing ) ) {
+        log_note( $job, "building perl $floor" );
+        my $perl  = eval { App::Clod::Deps::build_perl( $root, $floor ) };
+        my $error = $@ =~ s{\s+\z}{}r;
+        $series{$floor} = {
+            spokes => $need->{$floor},
+            defined $perl
+            ? ( state => 'built', perl => $perl )
+            : ( state => 'failed', failed_at => time, error => substr( $error, -$FLOOR_ERROR_CHARS ) ),
+        };
+    }
+    return ( $job->finish( { checked_at => time, series => \%series, errors => $errors } ), @missing );
+}
+
+sub floor_perls ( $job, $config ) {
+    my ( $ok, @missing ) = floor_build( $job, $config ) or return;
+
+    # The next job reads the result of this one, so it is queued after the
+    # finish, and after the guard is gone.
+    my $minion = $job->minion;
+    $minion->enqueue('floor_perls') if @missing && !pending_job( $minion, 'floor_perls' );
+    return $ok;
 }
 
 =func prerequisites_env
@@ -4055,6 +4218,10 @@ C<plugin_error>, C<deps_error> or C<agent_deps_error>.  With no checkout, there 
 With C<system_packages>, C<system_packages> from L</host_packages>, and
 C<system_host>, the distribution of the host that it resolved for, from
 L<App::Clod::Packages/os_release>, or C<system_packages_error>.
+With a C<perlbrew_root>, C<floor_lacks>: each series that a spoke needs, as
+L</floor_series> lists it, and that the root lacks, mapped to the spokes that
+need it, as in the result of L</floor_perls>, or C<floor_lacks_error>.  The
+series of the perl of the worker is not in it.
 
 Returns Bool, what C<finish> or C<fail> of L<Minion::Job> returns: true when Minion stored the new state of the job.
 
@@ -4092,6 +4259,12 @@ sub self_check ( $job, $config ) {
             my $minion = $job->minion;
             host_packages( $config, last_result( $minion, 'harness_scan' ), %host );
         } // do { $result{system_packages_error} = ( split m{\n}, $@ )[0]; {} };
+    }
+    if ( defined( my $root = $config->{perlbrew_root} ) ) {
+        $result{floor_lacks} = eval {
+            my ($need) = floor_series( $job->minion, $config );
+            +{ map { $_ => $need->{$_} } grep { !App::Clod::Deps::own_series($_) && !defined App::Clod::Deps::found_perl( $root, $_ ) } keys %$need };
+        } // do { $result{floor_lacks_error} = ( split m{\n}, $@ )[0]; {} };
     }
     return $job->finish( \%result );
 }

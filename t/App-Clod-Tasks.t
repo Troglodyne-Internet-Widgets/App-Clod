@@ -2311,47 +2311,158 @@ subtest 'a spoke run gets the perl of the floor of its spoke' => sub {
     my ( @built, @installed, @runs );
     my $deps = Test::MockModule->new('App::Clod::Deps');
     $deps->redefine( perl_floor    => sub ($tree) { return version->parse('5.040') } );
-    $deps->redefine( build_perl    => sub ( $root, $floor ) { push @built, [ $root, $floor->normal ]; return 'perl-5.40.5' } );
+    $deps->redefine( own_series    => sub ($floor) { return 0 } );
+    $deps->redefine( found_perl    => sub ( $root, $floor ) { return 'perl-5.40.5' } );
+    $deps->redefine( build_perl    => sub ( $root, $floor ) { push @built, [ $root, $floor ]; return 'perl-5.40.5' } );
     $deps->redefine( install_floor => sub ( $root, $name, $tree, @libs ) { push @installed, [ $root, $name ]; return qw{Bogus::Module} } );
     my $claude = Test::MockModule->new('App::Clod::Claude');
     my $run    = $claude->original('run');
     $claude->redefine( run => sub ( $self, %run ) { push @runs, [ $self->perlbrew_root, $run{system} ]; return $run->( $self, %run ) } );
+    my $floor_jobs = sub () { return $minion->jobs( { tasks => ['floor_perls'], states => [qw{inactive active}] } )->total };
 
     $config->{perlbrew_root} = "$root";
     answer( { title => 't', summary => 's' }, commit => 1 );
     my $fixed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
-    is( $fixed->{state},          'finished',                                                     'the fix finishes' ) or diag Mojo::Util::dumper $fixed->{result};
-    is( [ \@built, \@installed ], [ [ [ "$root", 'v5.40.0' ] ], [ [ "$root", 'perl-5.40.5' ] ] ], 'after it builds the perl of the floor in the root, and installs what the spoke needs into it' );
-    is( $runs[0][0],              "$root",                                                        'and the claude run gets the root' );
+    is( $fixed->{state}, 'finished',                     'the fix finishes' ) or diag Mojo::Util::dumper $fixed->{result};
+    is( \@installed,     [ [ "$root", 'perl-5.40.5' ] ], 'and installs what the spoke needs into the perl of the floor that the root has' );
+    is( \@built,         [],                             'and builds no perl, because a spoke job never waits for a build' );
+    is( $runs[0][0],     "$root",                        'and the claude run gets the root' );
     my $perl = "$root/perls/perl-5.40.5/bin";
     ok( index( $runs[0][1], "$perl/perl $perl/prove -lr t" ) >= 0, 'and is told how to test with that perl' ) or diag $runs[0][1];
     is( sprintf( '%04o', ( ( stat $root )[2] // 0 ) & oct '0777' ), '0750', 'which the group of the agent can read and cannot write' );
     like( $fixed->{notes}{log}, bag { item { message => qr/installed\ Bogus::Module\ into\ perl-5[.]40[.]5/ }; etc }, 'and the job notes what it installed' );
+    is( $floor_jobs->(), 0, 'and queues no build' );
 
-    ( @built, @installed, @runs ) = ();
-    $deps->redefine( build_perl => sub ( $root, $floor ) { die "perlbrew install: the build failed\n" } );
+    ( @installed, @runs ) = ();
+    $deps->redefine( found_perl => sub ( $root, $floor ) { return } );
     answer( { title => 't', summary => 's' }, commit => 1 );
-    my $failed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
-    is( [ $failed->{state}, $runs[0][0] ], [ 'finished', undef ], 'a build that fails leaves the run without the root, and the run goes on' );
+    my $lacks = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    is( [ $lacks->{state}, $runs[0][0], \@installed, \@built ], [ 'finished', undef, [], [] ], 'a root that lacks the perl leaves the run without the root, builds nothing, and the run goes on' );
     unlike( $runs[0][1], qr{perls/}, 'and the run is not told of a perl' );
-    my $no_perl = qr/no\ perl\ of\ the\ floor\ of\ the\ spoke:/;
-    like( $failed->{notes}{log}, bag { item { message => qr/$no_perl\ perlbrew\ install:\ the\ build\ failed/ }; etc }, 'and the job says why' );
+    my $lacks_note = qr/no\ perl\ 5[.]040,\ the\ floor\ of\ the\ spoke/;
+    like( $lacks->{notes}{log}, bag { item { message => qr/$lacks_note.*floor_perls\ builds\ it/ }; etc }, 'and the job says why' );
+    is( $floor_jobs->(), 1, 'and queues floor_perls to build it' );
+    answer( { title => 't', summary => 's' }, commit => 1 );
+    run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    is( $floor_jobs->(), 1, 'and a second run queues no second one while it waits' );
+    $minion->reset( { all => 1 } );
 
     @runs = ();
-    $deps->redefine( build_perl => sub ( $root, $floor ) { return } );
+    $deps->redefine( own_series => sub ($floor) { return 1 } );
     answer( { title => 't', summary => 's' }, commit => 1 );
     my $same = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
-    is( [ $same->{state}, $runs[0][0], \@installed ], [ 'finished', undef, [] ], 'a floor of the series of the perl on the PATH needs no root, and gets nothing installed' );
+    is( [ $same->{state}, $runs[0][0], \@installed, $floor_jobs->() ], [ 'finished', undef, [], 0 ], 'a floor of the series of the perl on the PATH needs no root, gets nothing installed, and queues no build' );
 
     @runs = ();
-    $deps->redefine( build_perl => sub ( $root, $floor ) { push @built, 1; return 'perl-5.40.5' } );
+    $deps->redefine( own_series => sub ($floor) { return 0 } );
+    $deps->redefine( found_perl => sub ( $root, $floor ) { return 'perl-5.40.5' } );
     chmod 0777, "$root" or die "chmod $root: $!";
     answer( { title => 't', summary => 's' }, commit => 1 );
     my $exposed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
-    is( [ $exposed->{state}, \@built, $runs[0][0] ], [ 'finished', [], undef ], 'a root that another account can write gets no perl built, and the run goes on without it' );
+    is( [ $exposed->{state}, \@installed, $runs[0][0] ], [ 'finished', [], undef ], 'a root that another account can write gets nothing installed, and the run goes on without it' );
     like( $exposed->{notes}{log}, bag { item { message => qr/no\ perl\ of\ the\ floor.*every\ account\ can\ write/ }; etc }, 'and the job says why' );
     chmod 0750, "$root" or die "chmod $root: $!";
     delete $config->{perlbrew_root};
+    $minion->reset( { all => 1 } );
+};
+
+subtest floor_perls => sub {
+    my $config = $app->clod_config;
+    my $root   = $tmp->child('floors-root');
+    my $refs   = $tmp->child('floors-refs');
+    my ($this) = sprintf( '%vd', $^V ) =~ m{\A5[.](\d+)};
+    my %floors = ( 'T/a' => '5.014', 'T/b' => '5.014001', 'T/c' => '5.020', 'T/d' => sprintf( '5.%03d', $this ), 'T/f' => 'five', 'T/h' => '5.022' );
+    for my $repo ( keys %floors ) {
+        my $ref = $refs->child($repo)->make_path;
+        $ref->child('prereqs.yml')->spew("runtime:\n  requires:\n    perl: '$floors{$repo}'\n");
+    }
+    $refs->child('T/g')->make_path;
+    $root->child(qw{perls perl-5.22.1})->make_path;
+    my $tasks = Test::MockModule->new('App::Clod::Tasks');
+    $tasks->redefine(
+        spokes => sub ( $minion, $config ) {
+            return [ map { "T/$_" } qw{a b c d e f g h} ];
+        }
+    );
+    my $spoke = Test::MockModule->new('App::Clod::Spoke');
+    $spoke->redefine( reference => sub ($self) { return $refs->child( $self->repo ) } );
+    my ( @built, %fails );
+    my $deps = Test::MockModule->new('App::Clod::Deps');
+    $deps->redefine(
+        build_perl => sub ( $root, $floor ) {
+            push @built, $floor;
+            die $fails{$floor} if $fails{$floor};
+            my $name = 'perl-5.' . ( 0 + substr $floor, 2 ) . '.9';
+            Mojo::File->new( $root, 'perls', $name )->make_path;
+            return $name;
+        }
+    );
+    my $queued = sub () {
+        return [ map { $_->{id} } @{ App::Clod::Jobs::list( $minion, { tasks => ['floor_perls'], states => ['inactive'] } ) } ];
+    };
+    $config->{perlbrew_root} = "$root";
+
+    my $first = run_job('floor_perls');
+    is( $first->{state}, 'finished', 'the job finishes' ) or diag Mojo::Util::dumper $first->{result};
+    my $series = $first->{result}{series};
+    is( \@built,                              ['5.014'],                                                               'and builds one series, the one that the most spokes need' );
+    is( $series->{'5.014'},                   { state => 'built', perl => 'perl-5.14.9', spokes => [ 'T/a', 'T/b' ] }, 'which it names, with the spokes of both floors of that series' );
+    is( $series->{'5.020'},                   { state => 'missing', spokes => ['T/c'] },                               'and leaves the next for a later job' );
+    is( $series->{'5.022'},                   { state => 'present', perl => 'perl-5.22.1', spokes => ['T/h'] },        'a series that the root has is present' );
+    is( $series->{ sprintf '5.%03d', $this }, { state => 'unneeded', spokes => ['T/d'] },                              'and the series of the worker is unneeded' );
+    like( $first->{result}{errors}, { 'T/e' => qr/no\ reference\ worktree/, 'T/f' => qr/five/ }, 'a spoke with no reference, and one whose floor does not parse, are errors, and stop nothing' );
+    ok( !exists $first->{result}{errors}{'T/g'}, 'and a spoke that names no floor is no error' );
+    my $next = $queued->();
+    is( scalar @$next, 1, 'and it queues the next job, because a series is missing' );
+
+    @built = ();
+    $fails{'5.020'} = 'x' x 2000 . "\nInstallation process failed. See build.perl-5.20.3.log\n";
+    my $second = run_id( $next->[0] );
+    is( \@built, ['5.020'], 'the next job builds the next series' );
+    my $failed = $second->{result}{series}{'5.020'};
+    is( [ @$failed{qw{state spokes}} ], [ 'failed', ['T/c'] ], 'and a build that fails is failed' );
+    my $log = qr/See\ build\.perl-5\.20\.3\.log/;
+    like( $failed->{error}, qr/Installation\ process\ failed\.\ $log\z/, 'with the end of its error, where perlbrew says what went wrong' );
+    is( length $failed->{error},                   1000,      'and no more than the end' );
+    is( $second->{result}{series}{'5.014'}{state}, 'present', 'and the series that the job before built is present' );
+    is( $queued->(),                               [],        'and nothing more is queued, because nothing is missing' );
+
+    @built = ();
+    my $third = run_job('floor_perls');
+    is( \@built,                           [],      'a series that failed is not built again within a day' );
+    is( $third->{result}{series}{'5.020'}, $failed, 'and keeps its failure' );
+
+    @built = ();
+    delete $fails{'5.020'};
+    {
+        local $App::Clod::Tasks::FLOOR_RETRY_SECONDS = 0;
+        my $fourth = run_job('floor_perls');
+        is( [ \@built, $fourth->{result}{series}{'5.020'}{state} ], [ ['5.020'], 'built' ], 'and is built again after that' );
+    }
+
+    my $check = run_job('self_check')->{result};
+    is( $check->{floor_lacks}, {}, 'the self check finds no series that the root lacks, once each is built' );
+    $root->child(qw{perls perl-5.20.9})->remove_tree;
+    $check = run_job('self_check')->{result};
+    is( $check->{floor_lacks}, { '5.020' => ['T/c'] }, 'and reports a series that a spoke needs and the root lacks, with the spokes that need it' );
+
+    @built = ();
+    {
+        my $guard = $minion->guard( 'floor_perls', 60 );
+        ok( $guard, 'with the guard of a job that builds' );
+        my $busy = run_job('floor_perls');
+        is( [ @$busy{qw{state retries}}, \@built ], [ 'inactive', 1, [] ], 'while another job builds, a job builds nothing, and retries later' );
+        ok( $busy->{delayed} > time + 60, 'after a wait' );
+    }
+    $minion->reset( { all => 1 } );
+
+    chmod 0777, "$root" or die "chmod $root: $!";
+    like( run_job('floor_perls'), { state => 'failed', result => qr/No\ perl\ is\ built.*every\ account\ can\ write/ }, 'a root that another account can write gets no perl built' );
+    chmod 0750, "$root" or die "chmod $root: $!";
+
+    delete $config->{perlbrew_root};
+    is( run_job('floor_perls')->{result},             { checked_at => D(), series => {}, errors => {} }, 'with no root, there is nothing to build' );
+    is( run_job('self_check')->{result}{floor_lacks}, undef,                                             'and the self check reports no floor' );
     $minion->reset( { all => 1 } );
 };
 

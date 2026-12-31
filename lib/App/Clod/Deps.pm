@@ -71,6 +71,13 @@ my sub in_root ( $root, $code ) {
 # The second number of the version $v, such as 40 for 5.040 and v5.40.2.
 my sub series ($v) { return ( split m{[.]}, version->parse($v)->normal )[1] }
 
+# The name of a perl of the series of the floor $floor in a perlbrew root, as
+# perlbrew writes it, such as perl-5.40.5, captured.
+my sub perl_re ($floor) {
+    my $series = series($floor);
+    return qr{\b (perl-5[.]$series[.]\d+) \b};
+}
+
 # The directories of the modules of each local lib of @libs, for this
 # architecture and for every architecture.
 my sub lib_dirs (@libs) {
@@ -255,11 +262,61 @@ sub perl_floor ($checkout) {
     return $floor;
 }
 
+=func own_series
+
+C<($floor)>.  Whether the version C<$floor> is of the series of this perl, such
+as C<5.044> when this perl is 5.44.1.  Then the C<PATH> has a perl of the floor
+already, and no perl needs to be built for it.
+
+Returns Bool.
+
+    my $none = App::Clod::Deps::own_series( App::Clod::Deps::perl_floor($checkout) );
+
+=cut
+
+sub own_series ($floor) { return series($floor) == series($^V) }
+
+=func series_floor
+
+C<($v)>.  The series of the version C<$v>, written as a floor, such as
+C<5.014> for C<5.014001> and for C<v5.14.4>.  So two floors of one series give
+one name.
+
+Returns Str.
+
+    my $series = App::Clod::Deps::series_floor( App::Clod::Deps::perl_floor($checkout) );
+
+=cut
+
+sub series_floor ($v) { return sprintf '5.%03d', series($v) }
+
+=func found_perl
+
+C<($root, $floor)>.  The perl of the series of the version C<$floor> that the
+perlbrew root C<$root> has, with no lock and no build.  So a caller can ask
+while L</build_perl> builds another perl there.  For the same reason, it can
+find a perl that perlbrew installs at that moment, before the install ends.
+
+Returns Str or nothing: the name of the perl in the root, such as
+C<perl-5.40.5>, or nothing when the root has none of that series, or no
+F<perls> directory.
+
+    my $name = App::Clod::Deps::found_perl( $root, '5.040' );
+
+=cut
+
+sub found_perl ( $root, $floor ) {
+    my $want = perl_re($floor);
+    my ($have) = grep { m{\A $want \z} } map { local ($_) = $_; $_->basename } Mojo::File->new( "$root", 'perls' )->list( { dir => 1 } )->each;
+    return if !defined $have;
+    return $have;
+}
+
 =func build_perl
 
 C<($root, $floor)>.  A perl of the series of the version C<$floor>, such as
-5.40 for C<5.040>, in the perlbrew root C<$root>.  When the root has none, it
-builds the newest one that C<perlbrew available> offers, with no tests.  The
+5.40 for C<5.040>, in the perlbrew root C<$root>.  When the root has none, as
+L</found_perl> looks under the lock, it builds the newest one that C<perlbrew available> offers, with no tests.  The
 build gets its own archname, the archname of this perl with C<-floor> after
 it.  A perl loads the modules with C code of a local lib on C<PERL5LIB> from
 the directory of its archname there, and each local lib of a run holds such modules for this perl, which
@@ -269,8 +326,8 @@ C<umask 0027>, so the group of the root may read the perl and not change it,
 with a lock on F<.lock> in C<$root>, because every worker shares the root.
 
 Returns Str, the name of the perl in the root, such as C<perl-5.40.5>, or
-nothing when this perl is of that series, because then the C<PATH> has a perl
-of the floor already.  Dies when perlbrew offers no perl of the series, and as
+nothing when this perl is of that series, as L</own_series> says, because then
+the C<PATH> has a perl of the floor already.  Dies when perlbrew offers no perl of the series, and as
 L</run> does when perlbrew fails.
 
     my $name = App::Clod::Deps::build_perl( $root, App::Clod::Deps::perl_floor($checkout) );
@@ -278,18 +335,16 @@ L</run> does when perlbrew fails.
 =cut
 
 sub build_perl ( $root, $floor ) {
-    my $series = series($floor);
-    return if $series == series($^V);
-    my $env     = perlbrew_env($root);
-    my $want    = qr{\b (perl-5[.]$series[.]\d+) \b};
+    return if own_series($floor);
+    my $env = perlbrew_env($root);
     my ($built) = in_root(
         $root,
         sub {
-            my ($have) = grep { m{\A $want \z} } map { local ($_) = $_; $_->basename } Mojo::File->new( "$root", 'perls' )->list( { dir => 1 } )->each;
+            my $have = found_perl( $root, $floor );
             return $have if defined $have;
             run( { env => $env }, @PERLBREW, 'init' );
-            my ($name) = run( { env => $env }, @PERLBREW, 'available' ) =~ $want;
-            die "perlbrew offers no perl 5.$series\n" if !defined $name;
+            my ($name) = run( { env => $env }, @PERLBREW, 'available' ) =~ perl_re($floor);
+            die 'perlbrew offers no perl 5.' . series($floor) . "\n" if !defined $name;
             run( { env => $env, timeout => $PERL_TIMEOUT }, @PERLBREW, qw{install --notest}, $name, '-D', "archname=$Config::Config{archname}-floor" );
             return $name;
         }

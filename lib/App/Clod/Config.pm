@@ -580,10 +580,10 @@ when another account could change it, as L<App::Clod::Spoke/exposed> says.
 =item perlbrew_root
 
 A perlbrew root that only the worker can write, for the perl of the floor of
-each spoke, the perl that the F<prereqs.yml> of the spoke requires.  Before a
-run that changes a spoke, L<App::Clod::Tasks/prepare_floor_perl> builds that perl
-there when the C<PATH> has no perl of its series, and installs into it what
-the spoke needs.  The run may list the perls and test with them, and cannot
+each spoke, the perl that the F<prereqs.yml> of the spoke requires.
+L<App::Clod::Tasks/floor_perls> builds that perl there when the C<PATH> has no
+perl of its series.  Before a run that changes a spoke,
+L<App::Clod::Tasks/prepare_floor_perl> installs into it what the spoke needs.  The run may list the perls and test with them, and cannot
 write them.  Default F<perlbrew> in the workspace when there is an
 C<agent_lib>, and none otherwise.  The worker makes it with no write for the
 group, and refuses it when another account could change it, as

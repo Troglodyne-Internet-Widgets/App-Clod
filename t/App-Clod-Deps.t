@@ -266,6 +266,35 @@ sub fake_perlbrew ( $inc = '/bogus/inc' ) {
     return "$bin";
 }
 
+subtest own_series => sub {
+    my ($this) = sprintf( '%vd', $^V ) =~ m{\A5[.](\d+)};
+    ok( App::Clod::Deps::own_series( sprintf '5.%03d',    $this ),     'a floor of the series of this perl is its own series' );
+    ok( App::Clod::Deps::own_series( sprintf '5.%03d999', $this ),     'and so is one at the end of that series' );
+    ok( !App::Clod::Deps::own_series( sprintf '5.%03d',   $this - 2 ), 'and a floor of the series before it is not' );
+    ok( !App::Clod::Deps::own_series( sprintf '5.%03d',   $this + 2 ), 'nor one of the series after it' );
+};
+
+subtest series_floor => sub {
+    is( App::Clod::Deps::series_floor('5.014'),    '5.014', 'a floor names its series' );
+    is( App::Clod::Deps::series_floor('5.014004'), '5.014', 'and a floor with a patch level names the same series' );
+    is( App::Clod::Deps::series_floor('v5.14.4'),  '5.014', 'as does the same version, written with dots' );
+    is( App::Clod::Deps::series_floor('5.020'),    '5.020', 'and another series is another name' );
+};
+
+subtest found_perl => sub {
+    my $root = $tmp->child('found-root');
+    is( [ App::Clod::Deps::found_perl( "$root", '5.040' ) ], [], 'a root that is not there has no perl' );
+    $root->child(qw{perls perl-5.40.5})->make_path;
+    $root->child(qw{perls perl-5.4.1})->make_path;
+    $root->child(qw{perls perl-5.400.1})->make_path;
+    $root->child(qw{perls perl-5.30.1-old})->make_path;
+    is( [ App::Clod::Deps::found_perl( "$root", '5.040' ) ], ['perl-5.40.5'], 'a root finds its perl of the series of the floor' );
+    is( [ App::Clod::Deps::found_perl( "$root", '5.004' ) ], ['perl-5.4.1'],  'and of another series, which is not a prefix of one that it has' );
+    is( [ App::Clod::Deps::found_perl( "$root", '5.030' ) ], [],              'and nothing of a series that it lacks, though another name has its number' );
+    ok( !-e $root->child('.lock'), 'with no lock, so that it does not wait for a build' );
+    is( logged('perlbrew'), [], 'and with no perlbrew' );
+};
+
 subtest build_perl => sub {
     local @App::Clod::Deps::PERLBREW = fake_perlbrew();
     local $ENV{PERL5LIB} = '/bogus/worker-lib';

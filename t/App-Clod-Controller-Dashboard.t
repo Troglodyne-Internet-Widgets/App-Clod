@@ -33,7 +33,7 @@ $t->ua->on( start => sub ( $ua, $tx ) { $tx->req->headers->header( 'X-Test-User'
 my $minion = $t->app->minion;
 
 # Each task finishes, or fails, with the result it is given, in place of its real work.
-for my $task (qw{harness_scan inbox_poll assigned_sweep activity_sweep spoke_sweep upstream_sweep release_sweep loc_sweep spoke_fix spoke_address triage reply create_repo file_issues harness_fix self_check self_update packages_install packages_restore}) {
+for my $task (qw{harness_scan inbox_poll assigned_sweep activity_sweep spoke_sweep upstream_sweep release_sweep loc_sweep spoke_fix spoke_address triage reply create_repo file_issues harness_fix self_check self_update packages_install packages_restore floor_perls}) {
     $minion->add_task( $task => sub ( $job, @args ) { my $r = $job->info->{notes}{result}; $job->info->{notes}{fail} ? $job->fail($r) : $job->finish($r) } );
 }
 
@@ -590,6 +590,21 @@ subtest loc => sub {
 
     $t->get_ok('/')->status_is(200);
     $t->element_exists( '[data-bs-toggle="tab"][data-bs-target="#code"]', 'the page has the Code tab' )->element_exists( 'section#code #loc-repos', 'with the table of the spokes' )->element_exists( 'section#code #loc-languages', 'and of the languages' );
+};
+
+subtest 'the perls of the floors of the spokes' => sub {
+    job( floor_perls => { checked_at => time, errors  => {}, series      => { '5.020' => { state => 'failed', spokes => ['Test-Org/three'], failed_at => time, error => 'make: *** [install] Error 2' } } } );
+    job( self_check  => { checked_at => time, plugins => [], floor_lacks => { '5.014' => [ 'Test-Org/one', 'Test-Org/two' ], '5.020' => ['Test-Org/three'] } } );
+    $minion->perform_jobs;
+    $t->get_ok('/api/overview')->status_is(200);
+    is( action_about(qr/perl\ 5[.]014/), { level => 'info',   text => '2 spokes need perl 5.014, which the perlbrew root lacks. A run of such a spoke gets no perl of its floor. floor_perls builds it.' },                        'a series that the root lacks is an item, which counts the spokes that need it' );
+    is( action_about(qr/perl\ 5[.]020/), { level => 'danger', text => '1 spoke needs perl 5.020, which the perlbrew root lacks. A run of such a spoke gets no perl of its floor. Its build failed: make: *** [install] Error 2' }, 'and a series whose build failed says why' );
+
+    job( self_check => { checked_at => time, plugins => [], floor_lacks => {}, floor_lacks_error => 'prereqs.yml: bogus' } );
+    $minion->perform_jobs;
+    $t->get_ok('/api/overview')->status_is(200);
+    ok( !action_about(qr/perlbrew\ root\ lacks/), 'a root that has every series is no item' ) or diag action_texts();
+    is( action_about(qr/floor\ of\ each\ spoke/), { level => 'warning', text => 'The bot cannot tell whether it has the perl of the floor of each spoke: prereqs.yml: bogus' }, 'and a check that failed says why' );
 };
 
 subtest harness => sub {
