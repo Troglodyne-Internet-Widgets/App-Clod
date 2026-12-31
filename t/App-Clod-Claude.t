@@ -488,6 +488,28 @@ subtest as_account_in => sub {
     is( Mojo::File->new("$tmp/sudo-in")->slurp,                                                                           'test-agent', 'through sudo, as the account of run_as' );
 };
 
+subtest as_account_output => sub {
+
+    # A program that prints on both of its outputs, and fails on request.
+    my $bin = Mojo::File->new("$tmp/both-outputs");
+    $bin->spew(qq{#!/bin/sh\necho out; echo err >&2; echo "in \$(pwd)"\n[ "\$1" = fail ] && exit 3\nexit 0\n});
+    chmod 0755, "$bin" or die "chmod $bin: $!";
+    my $dir    = Mojo::File->new("$tmp/output-here")->make_path->realpath;
+    my $claude = App::Clod::Claude->new( bin => 'test-claude' );
+    is( $claude->as_account_output( "$dir", 60, "$bin" ), { ok => 1, output => "out\nerr\nin $dir\n", timed_out => 0 }, 'a program that passes is ok, and both of its outputs come back in order, from the directory' );
+    is( $claude->as_account_output( "$dir", 60, "$bin", 'fail' ), { ok => 0, output => "out\nerr\nin $dir\n", timed_out => 0 }, 'a program that fails does not die, and is not ok' );
+
+    my $slow = Mojo::File->new("$tmp/slow-output");
+    $slow->spew("#!/bin/sh\necho started\nsleep 5\n");
+    chmod 0755, "$slow" or die "chmod $slow: $!";
+    like( $claude->as_account_output( "$dir", 1, "$slow" ), { ok => 0, timed_out => 1 }, 'a program past its seconds is stopped, and says so' );
+
+    local $ENV{PATH}             = join q{:}, $here->child(qw{bin sudo-dir}), $ENV{PATH};
+    local $ENV{FAKE_SUDO_RECORD} = "$tmp/sudo-output";
+    is( App::Clod::Claude->new( bin => 'test-claude', run_as => 'test-agent' )->as_account_output( "$dir", 60, "$bin" )->{ok}, 1,            'as another account it runs too' );
+    is( Mojo::File->new("$tmp/sudo-output")->slurp,                                                                            'test-agent', 'through sudo, as the account of run_as' );
+};
+
 subtest 'run, past the timeout' => sub {
     my $slow = "$tmp/slow";
     Mojo::File->new($slow)->spew("#!/bin/sh\nsleep 5\n");

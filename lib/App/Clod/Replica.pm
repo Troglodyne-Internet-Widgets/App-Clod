@@ -146,7 +146,8 @@ EOF
 # perl that evaluate mounted under /opt/replica/floor-perls, and the cpanm of
 # the perl of the worker in its bin, where perlbrew install-cpanm puts one.
 # The worker owns it and the agent may only read it, as prepare_floor_perl of
-# App::Clod::Tasks requires.
+# App::Clod::Tasks requires.  Its directories are setgid, as the workspace of
+# the host is, so what the worker installs into a perl keeps that group.
 my $PERLS = <<'EOF';
 root=$1
 shift
@@ -155,6 +156,7 @@ for name; do cp -a "/opt/replica/floor-perls/$name" "$root/perls/$name"; done
 if [ -e /opt/replica/perl/bin/cpanm ]; then cp /opt/replica/perl/bin/cpanm "$root/bin/cpanm"; fi
 chown -R clod:clod-agent "$root"
 chmod -R g-w,o-rwx "$root"
+find "$root" -type d -exec chmod g+s {} +
 EOF
 
 =func build
@@ -193,7 +195,8 @@ sub build ( $checkout = App::Clod::checkout() ) {
 
 C<($fixture)>.  Runs the job of the fixture C<$fixture>, a directory, in a
 container of the image C<$IMAGE>, as L</build> made it, and removes the
-container.  The fixture holds:
+container.  A container that podman cannot remove in C<$TIMEOUT> seconds is a
+warning, and the result of the jobs still comes back.  The fixture holds:
 
 =over
 
@@ -403,9 +406,9 @@ sub in_container ( $fixture, $run, $keep, $body ) {
         $got;
     };
     my $error = $@;
-    return { %$result, container => $name } if $keep && $result;
-    $podman->( {}, 'rm', '--force', $name );
-    die $error if !$result;
+    return { %$result, container => $name }         if $keep && $result;
+    warn "could not remove the container $name: $@" if !eval { $podman->( { timeout => $TIMEOUT }, 'rm', '--force', $name ); 1 };
+    die $error                                      if !$result;
     return $result;
 }
 

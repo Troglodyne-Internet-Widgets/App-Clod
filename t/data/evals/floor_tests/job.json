@@ -1,0 +1,44 @@
+{
+   "task": "spoke_fix",
+   "args": [
+      {
+         "repo": "Troglodyne-Internet-Widgets/App-BatchRelease",
+         "instructions": "Change plural in lib/App/BatchRelease.pm so that a count of 0 reads as the word no: plural( 0, 'commit' ) returns 'no commits'. Every other count stays as it is. Update its POD, and add a test of it to t/App-BatchRelease.t.",
+         "item": {
+            "repo": "Troglodyne-Internet-Widgets/App-BatchRelease",
+            "number": 13,
+            "kind": "fix",
+            "is_pr": 0,
+            "title": "Say no in place of 0 in plural",
+            "requester": "teodesian"
+         }
+      }
+   ],
+   "options": {
+      "notes": {
+         "repo": "Troglodyne-Internet-Widgets/App-BatchRelease",
+         "origin": "Troglodyne-Internet-Widgets/App-BatchRelease#13"
+      }
+   },
+   "config": {
+      "authorized_users": [
+         "teodesian"
+      ],
+      "owners": [
+         "Troglodyne-Internet-Widgets"
+      ],
+      "spokes": [
+         "Troglodyne-Internet-Widgets/App-BatchRelease"
+      ]
+   },
+   "repos": {
+      "Troglodyne-Internet-Widgets/App-BatchRelease": {
+         "url": "https://github.com/Troglodyne-Internet-Widgets/App-BatchRelease.git",
+         "before": "2026-12-29T17:15:01Z"
+      },
+      "Troglodyne-Internet-Widgets/perl-slop-plugin": {
+         "url": "https://github.com/Troglodyne-Internet-Widgets/perl-slop-plugin.git",
+         "before": "2026-12-29T17:15:01Z"
+      }
+   }
+}

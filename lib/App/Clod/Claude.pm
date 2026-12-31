@@ -355,13 +355,54 @@ Returns Str, the standard output of C<@cmd>.
 =cut
 
 sub as_account_in ( $self, $dir, $seconds, @cmd ) {
-    local %ENV = $self->child_env;
     my ( $out, $err ) = ( q{}, q{} );
-    my $ok = eval {
-        IPC::Run::run( [ $self->as_account(@cmd) ], init => sub { chdir $dir or die "chdir $dir: $!\n" }, '<', \undef, '>', \$out, '2>', \$err, IPC::Run::timeout($seconds) );
-    };
+    my $ok = $self->in_account( $dir, $seconds, \@cmd, '>', \$out, '2>', \$err );
     die "@cmd: " . ( $err ne q{} ? $err : $@ || 'failed' ) . "\n" if !$ok;
     return $out;
+}
+
+=method as_account_output
+
+C<($dir, $seconds, @cmd)>.  Runs C<@cmd> in C<$dir> as L</as_account_in>
+does, and stops it after C<$seconds>.  It does not die when C<@cmd> fails.
+It is for a command whose failure is a result, such as a test run.
+
+Returns HashRef: C<ok>, true when C<@cmd> exited zero, C<output>, what it
+printed on its standard output and its standard error, in the order that it
+printed them, and C<timed_out>, true when it was stopped after C<$seconds>.
+
+    my $ran = $claude->as_account_output( $dir, 600, qw{prove -lr t} );
+
+=cut
+
+sub as_account_output ( $self, $dir, $seconds, @cmd ) {
+    my $out = q{};
+    my $ok  = $self->in_account( $dir, $seconds, \@cmd, '>&', \$out );
+    my $why = $ok ? q{} : $@;
+    return { ok => $ok ? 1 : 0, output => $out, timed_out => index( lc $why, 'timeout' ) >= 0 ? 1 : 0 };
+}
+
+=method in_account
+
+C<($dir, $seconds, \@cmd, @redirects)>.  Runs C<@cmd> in C<$dir> as
+L</as_account> does, with the environment of L</child_env>, no standard
+input, and C<@redirects> for its output, as L<IPC::Run/run> takes them.  It
+stops the command after C<$seconds>.  L</as_account_in> and
+L</as_account_output> share it.
+
+Returns Bool: true when the command exited zero.  When it is false, C<$@>
+holds the error of L<IPC::Run>, such as a timeout, or is empty when the
+command only exited nonzero.
+
+    my $ok = $claude->in_account( $dir, 60, [qw{git status}], '>', \$out );
+
+=cut
+
+sub in_account ( $self, $dir, $seconds, $cmd, @redirects ) {
+    local %ENV = $self->child_env;
+    return eval {
+        IPC::Run::run( [ $self->as_account(@$cmd) ], init => sub { chdir $dir or die "chdir $dir: $!\n" }, '<', \undef, @redirects, IPC::Run::timeout($seconds) );
+    };
 }
 
 =method plugins
