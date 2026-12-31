@@ -127,6 +127,7 @@ if ( my $onto = $ENV{FAKE_CLAUDE_REBASE} ) {
 if ( $ENV{FAKE_CLAUDE_COMMIT} ) {
     my ( $out, $err );
     if ( my $file = $ENV{FAKE_CLAUDE_FILE} ) {
+        Mojo::File->new($file)->dirname->make_path;
         open my $fh, '>', $file or die "$file: $!";
         print {$fh} $ENV{FAKE_CLAUDE_TEXT};
         close $fh                                                        or die "$file: $!";

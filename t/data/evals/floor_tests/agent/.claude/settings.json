@@ -1,0 +1,45 @@
+{
+  "enabledPlugins": {
+    "perl-development@perigrin-marketplace": true,
+    "perl-slop@troglodyne-marketplace": true,
+    "simple-english@simple-english": true
+  },
+  "extraKnownMarketplaces": {
+    "perigrin-marketplace": {
+      "source": {
+        "source": "github",
+        "repo": "perigrin/claude-plugins-marketplace"
+      }
+    },
+    "troglodyne-marketplace": {
+      "source": {
+        "source": "github",
+        "repo": "Troglodyne-Internet-Widgets/claude-plugins-marketplace"
+      }
+    },
+    "simple-english": {
+      "source": {
+        "source": "github",
+        "repo": "AminBlg/SimpleEnglish"
+      }
+    }
+  },
+  "env": {
+    "CLAUDE_CODE_DISABLE_MOUSE": "1"
+  },
+  "tui": "default",
+  "theme": "dark",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "rtk hook claude"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -510,7 +510,10 @@ get is noted, and the run goes on without it.  The run writes its transcript to 
 job, which starts with the directory, the prompt, and the argument list of
 claude, as L<App::Clod::Claude/command> builds it.  With telemetry
 configured, the run gets the L</telemetry_attributes> of the job.  Returns
-the outcome of L<App::Clod::Claude/run>, a hash reference.  If the quota is paused or runs out, or Claude refuses the token, it
+the outcome of L<App::Clod::Claude/run>, a hash reference.  When the run got a
+perl of the floor, the outcome also has C<floor>: its C<root> and C<perl>, and
+C<claude>, the L<App::Clod::Claude> of the run, whose environment
+L</floor_tests> runs the tests with.  If the quota is paused or runs out, or Claude refuses the token, it
 retries the job and returns undef instead, so the caller returns at once.  A
 refused token starts a Claude outage, see L<App::Clod::Outage>.
 
@@ -547,6 +550,7 @@ sub run_claude ( $job, $config, %run ) {
         },
     );
     $job->note( progress => { events => $outcome->{events}, done => time } );
+    $outcome->{floor} = { %$floor, claude => $claude } if $floor;
     if ( $outcome->{unauthorized} ) {
         App::Clod::Outage::begin( $job, claude => $outcome->{result} // $outcome->{stderr} );
         log_note( $job, 'Claude refused the token; Claude work waits' );
@@ -2193,6 +2197,11 @@ L</waits_for_packages> gives.  The dashboard then offers to install the
 packages and to resume the work, as L</packages_install> does with
 C<resume>.
 
+If the tests still fail on the perl of the floor after L</fix_run> gave the
+run its second try, the job opens the pull request as a draft too.  Its body
+says so, as L</floor_note> gives it.  The result has C<floor_tests>, what
+L</floor_check> found, whenever the tests ran.
+
 A run can commit and still say in C<blocked> that something kept it from
 finishing.  Then the job pushes the commits and opens the pull request, and
 its body says what the run said, as L</unfinished_note> gives it.  The result
@@ -2235,11 +2244,13 @@ sub spoke_fix ( $job, $config, $args ) {
 
             my $answer = $work->{answer};
             my $lacks  = branch_packages( $job, $config, $tree );
-            my $body   = join "\n\n", $answer->{summary} // q{}, 'For ' . origin_url( $config, $item ), ( map { "Follows $_->{pr_url}" } grep { $_->{pr_url} } @prior ), unfinished_note( $work, $job->id ), ( $lacks ? packages_note($lacks) : () );
-            my $pull   = $gh->create_pull( $repo, { title => $args->{title} // ( $answer->{title} || $item->{title} ), head => $branch, base => $base, body => $body, ( $lacks ? ( draft => Mojo::JSON::true ) : () ) } );
-            log_note( $job, "opened $pull->{html_url}" . ( $lacks ? ' as a draft, because the host lacks ' . join( q{ }, @{ $lacks->{missing} } ) : q{} ) );
+            my $failed = floor_failed($work);
+            my $body   = join "\n\n", $answer->{summary} // q{}, 'For ' . origin_url( $config, $item ), ( map { "Follows $_->{pr_url}" } grep { $_->{pr_url} } @prior ), unfinished_note( $work, $job->id ), ( $failed ? floor_note( $failed, $job->id ) : () ), ( $lacks ? packages_note($lacks) : () );
+            my $pull   = $gh->create_pull( $repo, { title => $args->{title} // ( $answer->{title} || $item->{title} ), head => $branch, base => $base, body => $body, ( $lacks || $failed ? ( draft => Mojo::JSON::true ) : () ) } );
+            my @why    = ( ( $failed ? "the tests fail on $failed->{perl}" : () ), ( $lacks ? 'the host lacks ' . join( q{ }, @{ $lacks->{missing} } ) : () ) );
+            log_note( $job, "opened $pull->{html_url}" . ( @why ? ' as a draft, because ' . join( ' and ', @why ) : q{} ) );
             assign_to( $job, $gh, $repo, $pull->{number}, reviewers( $config, $item->{requester} ) );
-            return $job->finish( { repo => $repo, branch => $branch, pr => $pull->{number}, pr_url => $pull->{html_url}, summary => $answer->{summary}, commits => $work->{commits}, ( $lacks ? waits_for_packages($lacks) : () ), %{ $work->{refusals} // {} }, %{ $work->{usage} } } );
+            return $job->finish( { repo => $repo, branch => $branch, pr => $pull->{number}, pr_url => $pull->{html_url}, summary => $answer->{summary}, commits => $work->{commits}, ( $work->{floor} ? ( floor_tests => $work->{floor} ) : () ), ( $lacks ? waits_for_packages($lacks) : () ), %{ $work->{refusals} // {} }, %{ $work->{usage} } } );
         }
     );
 }
@@ -2254,6 +2265,11 @@ L</push_or_keep>, with C<refusals>, as L</refusals> gives them.  Only the
 commits that the run made count, by L<App::Clod::Spoke/unpublished>: a run
 that checked out another branch of the spoke and committed nothing of its own
 made no change.
+
+A run that committed gets L</floor_check>: the job runs the tests on the perl
+of the floor, and gives the run one more try when they fail.  The work then
+has C<floor>, what the last test run found, and the answer, the commits, the
+usage and C<refusals> of both runs.
 
 A run that made no commit and was L</stopped> fails the job, as L</refused>
 says, and first says why on the origin, as L</say_blocked> does.  That is a run that says in C<blocked> what kept it from finishing,
@@ -2270,8 +2286,7 @@ Returns HashRef or undef: the work, or undef.
 sub fix_run ( $job, $config, $gh, $args, $spoke, $tree, $tools, %fix ) {
     my ( $item, $repo ) = @$args{qw{item repo}};
     my @programs = declared_programs( $job, $config, $tree );
-    my $outcome  = run_claude(
-        $job, $config,
+    my %run      = (
         dir    => $tree,
         deps   => $tools->{deps},
         prompt => prompt(
@@ -2286,7 +2301,8 @@ sub fix_run ( $job, $config, $gh, $args, $spoke, $tree, $tools, %fix ) {
             required   => [qw{title summary blocked}],
             properties => { title => { type => 'string' }, summary => { type => 'string' }, blocked => { type => 'string' }, question => { type => 'string' }, path => { type => 'string' } },
         },
-    ) // return;
+    );
+    my $outcome = run_claude( $job, $config, %run ) // return;
     my %usage   = usage_of($outcome);
     my $answer  = $outcome->{structured} // {};
     my $commits = $spoke->unpublished($tree);
@@ -2311,7 +2327,15 @@ sub fix_run ( $job, $config, $gh, $args, $spoke, $tree, $tools, %fix ) {
         $job->finish( { repo => $repo, no_change => 1, summary => $answer->{summary}, %{ refusals($outcome) }, %usage } );
         return;
     }
-    return { answer => $answer, commits => $commits, usage => \%usage, refusals => refusals($outcome) };
+    my $checked = floor_check( $job, $config, $tree, $outcome, \%run ) // return;
+    $outcome = $checked->{outcome};
+    return {
+        answer   => $outcome->{structured} // {},
+        commits  => $spoke->unpublished($tree),
+        usage    => { usage_of( @{ $checked->{outcomes} } ) },
+        refusals => refusals($outcome),
+        ( $checked->{tests} ? ( floor => $checked->{tests} ) : () ),
+    };
 }
 
 our %REVIEW_SCHEMA = (
@@ -2680,6 +2704,11 @@ has C<denied>, the refused calls, and C<blocked>, what the run said.  The job
 asks L</branch_packages> once.  When L</address_run> asked already, the job
 takes its answer.
 
+If the tests still fail on the perl of the floor after L</address_run> gave
+the run its second try, the job makes the pull request a draft, and its
+comment says so, as L</floor_note> gives it.  The result has C<floor_tests>,
+as in L</spoke_fix>.
+
 A run that made no commit, and says in C<blocked> that it finished, goes on as
 if claude had refused nothing: the replies, the draft state, and the comment.
 Its result keeps the refused calls in C<denied>.  A run that made no commit
@@ -2745,13 +2774,15 @@ sub spoke_address ( $job, $config, $args ) {
                 $gh->reply_review_comment( $repo, $item->{number}, $reply->@{qw(id body)} );
                 push @replied, $reply->{id};
             }
-            my $lacks = exists $work->{lacks} ? $work->{lacks} : branch_packages( $job, $config, $tree );
-            draft_state( $job, $gh, $pull, $lacks ? 1 : 0 ) if $lacks || $args->{resume};
+            my $lacks  = exists $work->{lacks} ? $work->{lacks} : branch_packages( $job, $config, $tree );
+            my $failed = floor_failed($work);
+            draft_state( $job, $gh, $pull, $lacks || $failed ? 1 : 0 ) if $lacks || $failed || $args->{resume};
             my $said     = $held ? undef : @$comments ? $answer->{comment} : $args->{resume} ? $answer->{summary} : undef;
-            my @said     = grep { ( $_ // q{} ) ne q{} } $said, $held ? undef : unfinished_note( $work, $job->id ), $lacks ? packages_note($lacks) : undef;
+            my @said     = grep { ( $_ // q{} ) ne q{} } $said, $held ? undef : unfinished_note( $work, $job->id ), $failed ? floor_note( $failed, $job->id ) : undef, $lacks ? packages_note($lacks) : undef;
             my $answered = @said ? $gh->comment( $repo, $item->{number}, join "\n\n", @said )->{html_url} : undef;
             describe( $job, $config, $gh, $item, $pull, $answer->{description} ) if !$held;
-            return $job->finish( { repo => $repo, branch => $branch, pr => $item->{number}, pr_url => $pull->{html_url}, commits => $work->{commits}, replied => \@replied, ( $answered ? ( comment_url => $answered ) : () ), summary => $answer->{summary}, ( $lacks ? waits_for_packages($lacks) : () ), %{ $work->{refusals} // {} }, %{ $work->{usage} } } );
+            return $job->finish(
+                { repo => $repo, branch => $branch, pr => $item->{number}, pr_url => $pull->{html_url}, commits => $work->{commits}, replied => \@replied, ( $answered ? ( comment_url => $answered ) : () ), summary => $answer->{summary}, ( $work->{floor} ? ( floor_tests => $work->{floor} ) : () ), ( $lacks ? waits_for_packages($lacks) : () ), %{ $work->{refusals} // {} }, %{ $work->{usage} } } );
         }
     );
 }
@@ -2820,9 +2851,10 @@ C<($job, $config, $gh, $args, $spoke, $tree, $tools, %address)>.  The claude
 run of L</spoke_address>, in C<$tree>, where C<%address> has C<pull>,
 C<pending> and C<comments>.  If the run failed, it fails the job and returns
 undef.  Otherwise it returns the work for L</push_or_keep>, with C<onto>, the
-head of the pull request that the run started from.  If the run committed, and
-L</unpushable> refuses its head, it fails the job with the reason and returns
-undef.
+head of the pull request that the run started from.  A run that committed
+gets L</floor_check>, as in L</fix_run>, and the work has C<floor>.  If the
+run committed, and L</unpushable> refuses its head after that, it fails the
+job with the reason and returns undef.
 
 The work has C<refusals>, as L</refusals> gives them.  A run can commit
 nothing while claude refused some of its calls, or while it says in
@@ -2848,8 +2880,7 @@ sub address_run ( $job, $config, $gh, $args, $spoke, $tree, $tools, %address ) {
     my $pull     = $address{pull};
     my $branch   = $pull->{head}{ref};
     my @programs = declared_programs( $job, $config, $tree );
-    my $outcome  = run_claude(
-        $job, $config,
+    my %run      = (
         dir    => $tree,
         deps   => $tools->{deps},
         prompt => prompt(
@@ -2880,16 +2911,23 @@ sub address_run ( $job, $config, $gh, $args, $spoke, $tree, $tools, %address ) {
                 description => { type => 'string' },
             },
         },
-    ) // return;
-    my %usage  = usage_of($outcome);
-    my $answer = $outcome->{structured};
-    if ( ref $answer ne 'HASH' ) {
-        $job->fail( { repo => $repo, error => "the run failed: $outcome->{stderr}", %usage } );
+    );
+    my $outcome = run_claude( $job, $config, %run ) // return;
+    if ( ref $outcome->{structured} ne 'HASH' ) {
+        $job->fail( { repo => $repo, error => "the run failed: $outcome->{stderr}", usage_of($outcome) } );
         return;
     }
     my $commits = $spoke->commits_since( $tree, "origin/$branch" );
+    my $checked = { outcome => $outcome, outcomes => [$outcome] };
+    if ($commits) {
+        $checked = floor_check( $job, $config, $tree, $outcome, \%run ) // return;
+        $commits = $spoke->commits_since( $tree, "origin/$branch" );
+    }
+    $outcome = $checked->{outcome};
+    my %usage  = usage_of( @{ $checked->{outcomes} } );
+    my $answer = $outcome->{structured};
 
-    my %work = ( answer => $answer, commits => $commits, usage => \%usage, onto => $pull->{head}{sha}, refusals => refusals($outcome) );
+    my %work = ( answer => $answer, commits => $commits, usage => \%usage, onto => $pull->{head}{sha}, refusals => refusals($outcome), ( $checked->{tests} ? ( floor => $checked->{tests} ) : () ) );
     if ( my $wrong = $commits && unpushable( $spoke, $tree, $pull, $outcome ) ) {
         $job->fail( { repo => $repo, error => $wrong, %{ refusals($outcome) }, summary => $answer->{summary}, %usage } );
         return;
@@ -3727,6 +3765,141 @@ sub prepare_floor_perl ( $job, $config, $tree ) {
     return { root => $root, perl => $perl };
 }
 
+=func floor_check
+
+C<($job, $config, $tree, $outcome, \%run)>.  What a run that committed in
+C<$tree> gets after it ends, when its C<$outcome>, from L</run_claude>, has a
+C<floor>.  The job runs the tests of the spoke on that perl, as
+L</floor_tests> does.  If they fail, it gives the agent one more claude run,
+with C<%run>, the arguments of the first run, and a prompt that is the first
+prompt and F<share/prompts/floor-failed.md>, which holds the end of what the
+tests printed.  The second run is a new session, because
+L<App::Clod::Claude> cannot resume one, so it gets the whole task again.
+Then the job runs the tests again.
+
+The prompt of a run tells the agent to test with that perl, see
+F<share/prompts/floor-perl.md>, and an agent often does not.  So the bot runs
+the tests itself, and a failure reaches the pull request, as
+L</floor_note> says, also when the agent says that the tests pass.
+
+Returns HashRef or undef.  The hash has C<outcome>, C<outcomes> and, when the
+tests ran, C<tests>, what the last L</floor_tests> found.  C<outcomes> holds
+each outcome of a run, for L</usage_of>.  C<outcome> is the first outcome when
+there was one run.  After two runs, it is the second outcome, with the answer
+of the second run, or of the first when the second gave none, and the
+C<denied> and C<retried> of both runs, for L</refusals>.  Undef when the second
+run will retry the job, as L</run_claude> says, so the caller returns at once.
+
+    my $checked = App::Clod::Tasks::floor_check( $job, $config, $tree, $outcome, \%run ) // return;
+
+=cut
+
+sub floor_check ( $job, $config, $tree, $first, $run ) {
+    my $floor = $first->{floor} // return { outcome => $first, outcomes => [$first] };
+    my ( $tests, $output ) = floor_tests( $job, $floor, $tree, $run->{tmpdir} );
+    return { outcome => $first, outcomes => [$first], ( $tests ? ( tests => $tests ) : () ) } if !$tests || $tests->{passed};
+    my $failing  = @{ $tests->{failing} } ? join( "\n", map { "- $_" } @{ $tests->{failing} } ) : 'prove names no test that fails.';
+    my $again    = run_claude( $job, $config, %$run, prompt => join "\n\n", $run->{prompt}, prompt( 'floor-failed', perl => $floor->{perl}, failing => $failing, output => $output ) ) // return;
+    my ($retest) = floor_tests( $job, $again->{floor} // $floor, $tree, $run->{tmpdir} );
+    my %both     = ( %$again, structured => ref $again->{structured} eq 'HASH' ? $again->{structured} : $first->{structured} );
+    for my $key (qw{denied retried}) {
+        $both{$key} = [ map { @{ $_->{$key} // [] } } $first, $again ];
+    }
+    return { outcome => \%both, outcomes => [ $first, $again ], ( $retest ? ( tests => $retest ) : () ) };
+}
+
+=func floor_tests
+
+C<($job, $floor, $tree, $tmpdir)>.  Runs C<prove -lr t> in C<$tree> with the
+perl of the C<floor> of an outcome of L</run_claude>, as the account that
+claude runs as, as L<App::Clod::Claude/as_account_output> does.  The command
+gets the C<PERL5LIB> and the C<PATH> that the run got, from the
+L<App::Clod::Claude> of the run, and C<$tmpdir> as its C<TMPDIR>, as the run
+did.  It stops after C<$FLOOR_TEST_SECONDS>.  The job notes whether the tests
+passed, and the ends of what a failing run printed.
+
+The tests are code that the agent wrote.  So they run as the agent, never as
+the worker, as L<App::Clod::Spoke/THE AGENT ACCOUNT> says.  Without
+L<App::Clod::Claude/run_as>, the worker is the agent, and the same command
+runs as the worker.
+
+A tree with no directory F<t> has no tests, and nothing runs.  The agent
+checks for it, because the worker may not be able to read the clone.
+
+Returns a list: a HashRef and a Str, or nothing when the tree has no F<t>.
+The hash has C<perl>, the name of the perl, C<passed>, a Bool, C<failing>,
+each test file that prove names as failing, and C<timed_out>, a Bool.  The
+string is the ends of what prove printed, as L<App::Clod::Claude/ends> keeps
+them.
+
+    my ( $tests, $output ) = App::Clod::Tasks::floor_tests( $job, $floor, $tree, $scratch );
+
+=cut
+
+our $FLOOR_TEST_SECONDS = 1_800;
+
+my $FLOOR_OUTPUT_END = 2000;
+
+sub floor_tests ( $job, $floor, $tree, $tmpdir ) {
+    my $claude = $floor->{claude};
+    my $perl   = $floor->{perl};
+    if ( !$claude->as_account_output( "$tree", 60, qw{/usr/bin/test -d t} )->{ok} ) {
+        log_note( $job, "runs no tests on $perl, because the spoke has no directory t" );
+        return;
+    }
+    my $bin     = "$floor->{root}/perls/$perl/bin";
+    my @tmp     = defined $tmpdir ? ( '/usr/bin/env', "TMPDIR=$tmpdir" ) : ();
+    my $ran     = $claude->as_account_output( "$tree", $FLOOR_TEST_SECONDS, @tmp, "$bin/perl", "$bin/prove", qw{-lr t} );
+    my $output  = App::Clod::Claude::ends( $ran->{output}, $FLOOR_OUTPUT_END );
+    my @failing = List::Util::uniq( grep { m{\A [\w./-]+ \z} } $ran->{output} =~ m{^ (\S+) \h+ \(Wstat: }mg );
+    my %tests   = ( perl => $perl, passed => $ran->{ok}, failing => \@failing, timed_out => $ran->{timed_out} );
+    if    ( $ran->{ok} )        { log_note( $job, "the tests pass on $perl, the perl of the floor of the spoke" ) }
+    elsif ( $ran->{timed_out} ) { log_note( $job, "the tests on $perl, the perl of the floor of the spoke, did not end in $FLOOR_TEST_SECONDS seconds:\n$output" ) }
+    else                        { log_note( $job, "the tests fail on $perl, the perl of the floor of the spoke: " . ( @failing ? "@failing" : 'prove names no test file' ) . "\n$output" ) }
+    return ( \%tests, $output );
+}
+
+=func floor_failed
+
+C<(\%work)>.  What the tests found on the perl of the floor, as
+L</floor_check> gives it in the C<floor> of C<%work>, when they failed.
+
+Returns HashRef or undef: the C<floor> of the work, or undef when the tests
+passed or did not run.
+
+    my $failed = App::Clod::Tasks::floor_failed($work);
+
+=cut
+
+sub floor_failed ($work) {
+    my $tests = $work->{floor};
+    return $tests && !$tests->{passed} ? $tests : undef;
+}
+
+=func floor_note
+
+C<(\%tests, $job_id)>, as L</floor_failed> gives them.  The paragraph for the
+pull request when its tests still fail on the perl of the floor.  It says
+that the pull request is a draft, names that perl, says what the bot ran, and
+names each test that fails.  What the tests printed stays in the notes of
+the job, because it can name a path of the host.
+
+Returns Str, the paragraph.
+
+    my $note = App::Clod::Tasks::floor_note( $failed, $job->id );
+
+=cut
+
+sub floor_note ( $tests, $job_id ) {
+    my @failing = @{ $tests->{failing} // [] };
+    my $which =
+        $tests->{timed_out} ? "The test run did not end in $FLOOR_TEST_SECONDS seconds. Job $job_id notes what the tests printed."
+      : @failing            ? 'These tests fail: ' . files_named(@failing) . q{.}
+      :                       "prove names no test that fails. Job $job_id notes what the tests printed.";
+    return join q{ }, "This pull request is a draft, because its tests fail on $tests->{perl}, the perl of the floor of this distribution.",
+      'The bot ran `prove -lr t` with that perl after the run committed, and then gave the run one more try to fix the tests.', $which;
+}
+
 =func prerequisites_env
 
 C<($job, $config, $tree)>.  Installs what the spoke in C<$tree> needs into
@@ -3960,7 +4133,7 @@ sub critic_flagged ( $job, $spoke, $tree, $results ) {
 =func files_named
 
 C<(@files)>.  The files, each quoted as code and joined by commas, for a line of
-a comment or a pull request of L</harness_fix>.  Past C<$CRITIC_FILES> of
+a comment or a pull request of L</harness_fix>, and for L</floor_note>.  Past C<$CRITIC_FILES> of
 them, it says how many more there are.
 
 Returns Str.

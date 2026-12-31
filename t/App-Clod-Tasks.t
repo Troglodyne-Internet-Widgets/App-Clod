@@ -2355,6 +2355,124 @@ subtest 'a spoke run gets the perl of the floor of its spoke' => sub {
     $minion->reset( { all => 1 } );
 };
 
+subtest 'the bot runs the tests on the perl of the floor after a run commits' => sub {
+    %state = ();
+    @calls = ();
+    my $config = $app->clod_config;
+    my $root   = $tmp->child('floor-tests-root');
+    my $bin    = $root->child(qw{perls perl-5.40.5 bin})->make_path;
+
+    # The perl of the floor is the perl of this test, which says that it ran.
+    $bin->child('perl')->spew(qq{#!/bin/sh\nFLOOR_PERL=1 exec $^X "\$@"\n});
+    $bin->child('prove')->spew(qq{use App::Prove;\nmy \$app = App::Prove->new;\n\$app->process_args(\@ARGV);\nexit( \$app->run ? 0 : 1 );\n});
+    chmod 0755, $bin->child('perl')->to_string or die "chmod: $!";
+    chmod 0750, "$root"                        or die "chmod $root: $!";
+    my $deps = Test::MockModule->new('App::Clod::Deps');
+    $deps->redefine( perl_floor    => sub ($tree) { return version->parse('5.040') } );
+    $deps->redefine( build_perl    => sub ( $root, $floor ) { return 'perl-5.40.5' } );
+    $deps->redefine( install_floor => sub ( $root, $name, $tree, @libs ) { return } );
+    $config->{perlbrew_root} = "$root";
+
+    my $pass = qq{print \$ENV{FLOOR_PERL} ? "ok 1\\n" : "not ok 1\\n";\nprint "1..1\\n";\n};
+    my $fail = qq{print "not ok 1 - fails on the floor\\n1..1\\n";\n};
+    my $runs = 0;
+
+    # Each run of the fake claude in turn: its answer, and the text of the test that it commits.
+    my $script = sub (@tests) {
+        my $file = $tmp->child( 'floor-script-' . ++$runs . '.json' );
+        my @list;
+        for my $test (@tests) {
+            my ( $answer, $text, $number ) = @$test;
+            push @list,
+              {
+                stream => [ { type => 'result', is_error => Mojo::JSON::false, structured_output => $answer, total_cost_usd => 0.5, usage => {} } ],
+                commit => 1,
+                file   => [ 't/floor.t', $text ],
+                record => "$file.record-$number",
+              };
+        }
+        $file->spew( Mojo::JSON::encode_json( \@list ) );
+        %fake = ( FAKE_CLAUDE_SCRIPT => "$file" );
+        return $file;
+    };
+    my $ran     = sub ($file) { return -e "$file.next" ? Mojo::File->new("$file.next")->slurp : 0 };
+    my $fix     = { title => 't', summary => 'Changed it.', blocked => q{} };
+    my $refixed = { %$fix, summary => 'Changed it, and fixed the test.' };
+    my $floor   = qr/perl-5[.]40[.]5/;
+    my $test    = qr/t\/floor[.]t/;
+    my $draft   = qr/is\ a\ draft,\ because\ its\ tests\ fail\ on\ $floor/;
+
+    my $file   = $script->( [ $fix, $pass, 1 ] );
+    my $passed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    is( $passed->{state},               'finished',                                                            'a fix whose tests pass on the perl of the floor finishes' ) or diag Mojo::Util::dumper $passed->{result};
+    is( $passed->{result}{floor_tests}, { perl => 'perl-5.40.5', passed => 1, failing => [], timed_out => 0 }, 'and its result says that the bot ran the tests with that perl, and they passed' );
+    like( $passed->{notes}{log}, bag { item { message => qr/the\ tests\ pass\ on\ perl-5[.]40[.]5/ }; etc }, 'and the job notes it' );
+    is( [ $ran->($file), calls_of('pull')->[0][2]{draft} ], [ 1, undef ], 'after one run, and the pull request is no draft' );
+
+    @calls = ();
+    $file  = $script->( [ $fix, $fail, 1 ], [ $refixed, $pass, 2 ] );
+    my $fixed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    is( $fixed->{state},               'finished',                                                            'a fix whose tests fail on the perl of the floor, and which the second run fixes, finishes' ) or diag Mojo::Util::dumper $fixed->{result};
+    is( $ran->($file),                 2,                                                                     'after a second run' );
+    is( $fixed->{result}{floor_tests}, { perl => 'perl-5.40.5', passed => 1, failing => [], timed_out => 0 }, 'and the tests pass after it' );
+    my $second  = record_of("$file.record-2");
+    my $printed = qr/<<<TESTS .* $test .* TESTS>>>/sx;
+    like( $second->{prompt},    qr/Triage\ chose .* earlier\ run .* $floor .* -\ $test .* $printed/sx,       'the second run gets the task, and which tests failed on which perl, and what they printed' );
+    like( $fixed->{notes}{log}, bag { item { message => qr/the\ tests\ fail\ on\ $floor .* $test/s }; etc }, 'and the job notes the failure' );
+    is( [ calls_of('pull')->[0][2]{draft}, $fixed->{result}->@{qw{commits cost summary}} ], [ undef, 2, 1, 'Changed it, and fixed the test.' ], 'and the pull request is no draft, has the commits of both runs, the cost of both, and the summary of the second' );
+
+    @calls = ();
+    $file  = $script->( [ $fix, $fail, 1 ], [ $fix, $fail, 2 ] );
+    my $failed = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    is( $failed->{state},               'finished',                                                                       'a fix whose tests still fail after the second run does not fail' ) or diag Mojo::Util::dumper $failed->{result};
+    is( $failed->{result}{floor_tests}, { perl => 'perl-5.40.5', passed => 0, failing => ['t/floor.t'], timed_out => 0 }, 'and its result names the test that fails, and the perl' );
+    my $pull = calls_of('pull')->[0][2];
+    ok( $pull->{draft}, 'the pull request is a draft' );
+    like( $pull->{body}, qr/$draft,\ the\ perl\ of\ the\ floor .* \x60$test\x60/s, 'which says that the tests fail on the perl of the floor, and which' );
+    unlike( $pull->{body}, qr/\Q$root\E/, 'and names no path of the host' );
+    like( $failed->{notes}{log}, bag { item { message => qr/as\ a\ draft,\ because\ the\ tests\ fail\ on\ $floor/ }; etc }, 'and the job notes why it is a draft' );
+
+    # An answer to a review on that branch, whose tests also fail twice.
+    @calls = ();
+    my $bare = $remote->child('Test-Org/one.git')->to_string;
+    $state{pull}            = { user => { login => $BOT }, number => 101, draft => Mojo::JSON::false, node_id => 'PR_test', head => { ref => $failed->{result}{branch}, sha => git( '--git-dir', $bare, 'rev-parse', $failed->{result}{branch} ), repo => { full_name => 'Test-Org/one' } }, base => { ref => 'main' }, html_url => $failed->{result}{pr_url} };
+    $state{issue_comments}  = [];
+    $state{review_comments} = [ { id => 61, user => { login => 'trusted' }, path => 't/floor.t', line => 1, body => 'make it pass' } ];
+    my $reply = { summary => 'Tried.', blocked => q{}, replies => [ { id => 61, body => 'Done.' } ], comment => 'Tried.' };
+    $file = $script->( [ $reply, $fail, 1 ], [ $reply, $fail, 2 ] );
+    my $address = run_job( spoke_address => { item => { %item, kind => 'address_review', is_pr => 1, number => 101 }, repo => 'Test-Org/one' } );
+    is( $address->{state},                                          'finished', 'an answer to a review whose tests still fail after the second run does not fail' ) or diag Mojo::Util::dumper $address->{result};
+    is( [ $ran->($file), $address->{result}{floor_tests}{passed} ], [ 2, 0 ],   'after a second run' );
+    like( calls_of('graphql')->[0][2]{query}, qr/convertPullRequestToDraft/,                       'and makes the pull request a draft' );
+    like( calls_of('comment')->[0][2]{body},  qr/\AThis\ pull\ request\ $draft .* \x60$test\x60/s, 'and its comment says why' );
+    delete @state{qw{pull issue_comments review_comments}};
+
+    @calls = ();
+    $deps->redefine( build_perl => sub ( $root, $floor ) { return } );
+    $file = $script->( [ $fix, $fail, 1 ] );
+    my $none = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+    is( [ $none->{state}, $ran->($file), exists $none->{result}{floor_tests}, calls_of('pull')->[0][2]{draft} ], [ 'finished', 1, !!0, undef ], 'without a perl of the floor, the bot runs no tests, and gives no second run' );
+    unlike( $none->{notes}{log}, bag { item { message => qr/the\ tests\ fail/ }; etc }, 'and notes no test run' );
+
+    # As the account of the agent: through sudo, with the libs and the TMPDIR of the run.
+    {
+        local $ENV{PATH} = join q{:}, $here->child(qw{bin sudo-dir}), $ENV{PATH};
+        my $tree      = $tmp->child('floor-as-agent')->make_path;
+        my $tests_dir = $tree->child('t')->make_path;
+        $tests_dir->child('env.t')->spew(qq{print STDERR "# HOME=\$ENV{HOME} PERL5LIB=\$ENV{PERL5LIB} TMPDIR=\$ENV{TMPDIR}\\n";\n$pass});
+        my $claude = App::Clod::Claude->new( run_as => 'test-agent', spoke_lib => '/bogus/harness-lib', perlbrew_root => "$root" );
+        my $job    = $minion->job( $minion->enqueue( spoke_fix => [] ) );
+        my ( $found, $output ) = App::Clod::Tasks::floor_tests( $job, { root => "$root", perl => 'perl-5.40.5', claude => $claude }, $tree, '/bogus/scratch' );
+        ok( $found->{passed}, 'with run_as, the tests run on the perl of the floor' ) or diag $output;
+        like( $output, qr{HOME=/bogus/home/test-agent\ }, 'as the account of the agent, through sudo' );
+        my $lib = qr{PERL5LIB=\S*/bogus/harness-lib/lib/perl5};
+        like( $output, qr{$lib\ TMPDIR=/bogus/scratch}, 'with the lib of what the spoke needs, and the scratch directory of the run as TMPDIR' );
+    }
+    delete $config->{perlbrew_root};
+    %fake = ();
+    $minion->reset( { all => 1 } );
+};
+
 subtest restart_unit => sub {
     my $unit    = 'clod-worker-test.test.service';
     my $unit_re = quotemeta $unit;
