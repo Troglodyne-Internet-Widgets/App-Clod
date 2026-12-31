@@ -497,9 +497,11 @@ sub retry_after ( $job, $delay ) {
 
 C<($job, $config, %run)>.  Runs claude as L<App::Clod::Claude/run> does, with
 the L</system_text> of the job's task as C<system>, and writes its progress to
-the job notes.  For a task of C<%SPOKE_TASKS>, it first installs what the spoke
-in C<dir> needs, as L</spoke_deps> does, and the run gets that lib as its
-L<App::Clod::Claude/spoke_lib>.  A lib that the agent could change is noted,
+the job notes.  With C<deps> in C<%run>, a directory that the worker owns at
+the commit of C<dir>, as L</in_worktree> makes it, it first installs what the
+spoke there needs, as L</spoke_deps> does, and the run gets that lib as its
+L<App::Clod::Claude/spoke_lib>.  An undef C<deps> is none, and claude does not
+get it.  A lib that the agent could change is noted,
 and the run goes on without it.  Then it gets the perl of the floor of the
 spoke, as L</prepare_floor_perl> does.  With one, the run gets its root as its
 L<App::Clod::Claude/perlbrew_root>, and F<share/prompts/floor-perl.md> after
@@ -524,11 +526,11 @@ sub run_claude ( $job, $config, %run ) {
     return retry_after( $job, 600 ) if App::Clod::Budget::paused($minion);
     my $claude = claude($config);
     my $floor;
-    if ( $SPOKE_TASKS{ $job->task } ) {
-        my $lib = eval { spoke_deps( $job, $config, $run{dir} ) };
+    if ( defined( my $deps = delete $run{deps} ) ) {
+        my $lib = eval { spoke_deps( $job, $config, $deps ) };
         log_note( $job, 'the run gets no lib of what the spoke needs: ' . ( split m{\n}, $@ )[0] ) if $@;
         $claude->spoke_lib($lib)                                                                   if defined $lib;
-        $floor = eval { prepare_floor_perl( $job, $config, $run{dir} ) };
+        $floor = eval { prepare_floor_perl( $job, $config, $deps ) };
         log_note( $job, 'the run gets no perl of the floor of the spoke: ' . ( split m{\n}, $@ )[0] ) if $@;
         $claude->perlbrew_root( $floor->{root} )                                                      if $floor;
     }
@@ -1371,6 +1373,16 @@ spoke of the run first, as L</declared_rules> takes them, and C<scratch>.  The
 spoke's own repository gets no second worktree when it is a tool spoke.  If
 another job holds the lock, the job retries later.
 
+With C<deps> true in C<%how>, C<%tools> also has C<deps>, the directory in
+which the worker reads what the spoke needs, as L</run_claude> does.  That is
+C<$tree> when the worker owns it.  For a clone of the agent, it is a worktree
+at the same start point, as L<App::Clod::Spoke/start_point> names it, which
+the worker makes and seals under F<.deps> in the directory of the job, and
+removes with the rest.  C<dzil> runs git, and the worker runs no git in a
+clone of the agent, as L<App::Clod::Spoke/THE AGENT ACCOUNT> says.  A patch
+that the run applies to C<$tree> does not reach that worktree.  Without
+C<deps>, C<%tools> has no C<deps>.
+
 C<scratch> is the absolute path of an empty directory that L</make_scratch>
 makes, for the files that a run that changes the spoke writes and does not
 commit, such as the output of a command.  L</fix_run> and L</address_run> add
@@ -1413,18 +1425,21 @@ tool worktree that could not be made, after it removed the work.
 =cut
 
 our $SCRATCH = '.scratch';
+our $DEPS    = '.deps';
 
 sub in_worktree ( $job, $config, $repo, $how, $work ) {
     my %opt   = %$how;
     my $guard = $job->minion->guard( work_lock( $repo, \%opt ), $WORK_LOCK_SECONDS );
     return retry_after( $job, 120 ) if !$guard;
     delete $opt{onto};
-    my $root = Mojo::File->new( $config->{workspace}, 'work', $job->id );
+    my $want_deps = delete $opt{deps};
+    my $root      = Mojo::File->new( $config->{workspace}, 'work', $job->id );
     sweep_root( $job, $config, $root ) if -d $root;
     my $spoke = spoke( $config, $repo );
     my @made  = ( { repo => $repo, spoke => $spoke, dir => $root->child($repo) } );
     my $tree  = $spoke->worktree( $made[0]{dir}, %opt );
-    my @out   = eval {
+    my @deps;
+    my @out = eval {
         my $gh = github($config);
         for my $tool ( grep { $_ ne $repo } @{ $config->{tool_spokes} } ) {
             my %checkout = ( repo => $tool, spoke => spoke( $config, $tool ), dir => $root->child($tool), branch => tool_branch( $job, $gh, $tool ) );
@@ -1433,12 +1448,18 @@ sub in_worktree ( $job, $config, $repo, $how, $work ) {
         }
         my @checkouts = @made[ 1 .. $#made ];
         my $scratch   = make_scratch( $config, $root );
-        $work->( $spoke, $tree, { add_dirs => [ map { "$_->{dir}" } @checkouts ], note => tools_note( \@checkouts ), checkouts => [@made], scratch => $scratch } );
+        my %deps;
+        if ( $want_deps && $spoke->by_agent("$tree") ) {
+            push @deps, { repo => $repo, spoke => $spoke, dir => $root->child( $DEPS, $repo ) };
+            %deps = ( deps => $spoke->worktree( $deps[0]{dir}, at => App::Clod::Spoke::start_point(%opt) )->to_string );
+        }
+        elsif ($want_deps) { %deps = ( deps => "$tree" ) }
+        $work->( $spoke, $tree, { add_dirs => [ map { "$_->{dir}" } @checkouts ], note => tools_note( \@checkouts ), checkouts => [@made], scratch => $scratch, %deps } );
     };
     my $err = $@;
     wait_leftovers( $job, $config, $root );
     clean_up( $job, $config, $root, @made );
-    remove_work( $config, $root, @made );
+    remove_work( $config, $root, @made, @deps );
     die $err if $err;
     return @out;
 }
@@ -2205,7 +2226,7 @@ sub spoke_fix ( $job, $config, $args ) {
     my $kept = kept( $job, spoke( $config, $repo ) );
     return in_worktree(
         $job, $config, $repo,
-        $kept ? { at => $kept->{sha}, onto => $branch } : { branch => $branch, base => $base, agent => 1 },
+        $kept ? { at => $kept->{sha}, onto => $branch } : { branch => $branch, base => $base, agent => 1, deps => 1 },
         sub ( $spoke, $tree, $tools ) {
             $spoke->apply_patch( $tree, $args->{patch} ) if !$kept && defined $args->{patch};
             my $work = $kept // fix_run( $job, $config, $gh, $args, $spoke, $tree, $tools, branch => $branch, base => $base, prior => $prior ) // return;
@@ -2252,6 +2273,7 @@ sub fix_run ( $job, $config, $gh, $args, $spoke, $tree, $tools, %fix ) {
     my $outcome  = run_claude(
         $job, $config,
         dir    => $tree,
+        deps   => $tools->{deps},
         prompt => prompt(
             fix     => repo => $repo, branch => $fix{branch}, origin => origin_url( $config, $item ), instructions => $args->{instructions}, created => $args->{created} ? prompt( 'fix-created', repo => $repo ) : q{}, prior => $fix{prior}, packages => packages_prompt( $config, @programs ), tools => $tools->{note}, scratch => prompt( scratch => dir => $tools->{scratch} ),
             context => context( $config, $gh, $item )
@@ -2330,13 +2352,14 @@ sub spoke_review ( $job, $config, $args ) {
 
     return in_worktree(
         $job, $config, $repo,
-        { pull => $item->{number}, agent => 1 },
+        { pull => $item->{number}, agent => 1, deps => $tests },
         sub ( $, $tree, $tools ) {
             my @programs = $tests ? declared_programs( $job, $config, $tree )                                                                              : ();
             my $run      = $tests ? prompt( 'review-tests', base => $pull->{base}{ref}, dir => $tools->{scratch}, programs => programs_prompt(@programs) ) : prompt('review-fork');
             my $outcome  = run_claude(
                 $job, $config,
                 dir             => $tree,
+                deps            => $tools->{deps},
                 prompt          => prompt( review => origin => origin_url( $config, $item ), base => $pull->{base}{ref}, run => $run, instructions => $args->{instructions}, related => $related, tools => $tools->{note}, context => context( $config, $gh, $item ) ),
                 tools           => $tests ? test_tools( $config, [ declared_rules( $job, $gh, $tools->{checkouts} ) ], @programs ) : $config->{claude}{read_tools},
                 permission_mode => 'default',
@@ -2708,7 +2731,7 @@ sub spoke_address ( $job, $config, $args ) {
     }
     return in_worktree(
         $job, $config, $repo,
-        $kept ? { at => $kept->{sha}, onto => $branch } : { existing => $branch, agent => 1 },
+        $kept ? { at => $kept->{sha}, onto => $branch } : { existing => $branch, agent => 1, deps => 1 },
         sub ( $spoke, $tree, $tools ) {
             my $work = $kept // address_run( $job, $config, $gh, $args, $spoke, $tree, $tools, pull => $pull, pending => $pending, comments => $comments ) // return;
             log_note( $job, "pushes $work->{sha}, which an earlier try kept" ) if $kept;
@@ -2828,6 +2851,7 @@ sub address_run ( $job, $config, $gh, $args, $spoke, $tree, $tools, %address ) {
     my $outcome  = run_claude(
         $job, $config,
         dir    => $tree,
+        deps   => $tools->{deps},
         prompt => prompt(
             address      => repo => $repo,
             branch       => $branch,

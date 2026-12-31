@@ -189,6 +189,12 @@ subtest worktree => sub {
     foreach my $worktree (@detached) { $spoke->remove_worktree($worktree) }
 };
 
+subtest start_point => sub {
+    is( App::Clod::Spoke::start_point( at   => 'abc123', base     => 'main' ),    'abc123',      'a commit is its own start point' );
+    is( App::Clod::Spoke::start_point( pull => 9,        existing => 'feature' ), 'origin/pr/9', 'the head of a pull request is the ref that worktree fetches for it' );
+    is( [ map { App::Clod::Spoke::start_point(@$_) } [ detach => 'd' ], [ existing => 'e' ], [ branch => 'clod/1', base => 'b' ] ], [qw{origin/d origin/e origin/b}], 'and otherwise the remote branch, which for a new branch is its base' );
+};
+
 subtest 'the author, in the bare clone' => sub {
     my $fresh  = App::Clod::Spoke->new( repo => 'Test-Org/one', workspace => "$tmp/ws-author", github_web => "file://$tmp/remote", token => 'test-token', author_name => 'test-bot', author_email => 'bot@test.test' );
     my $mirror = $fresh->fetch->to_string;

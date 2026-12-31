@@ -2242,6 +2242,34 @@ subtest 'a spoke run gets what its spoke needs' => sub {
     my $installed = qr/installed\ Dist::Zilla::Plugin::Bogus/;
     like( $fixed->{notes}{log}, bag { item { message => qr/$installed\ into\ the\ harness\ lib/ }; etc }, 'and the job notes what it installed' );
 
+    {
+        # The worker owns every clone here, so by_agent says that the agent owns the clone when in_worktree asks, from its eval.
+        my $spokes = Test::MockModule->new('App::Clod::Spoke');
+        my $owner  = $spokes->original('by_agent');
+        $spokes->redefine( by_agent => sub ( $self, $dir ) { return ( ( caller 2 )[3] // q{} ) eq 'App::Clod::Tasks::in_worktree' || $owner->( $self, $dir ) } );
+        my $spoke = App::Clod::Tasks::spoke( $config, 'Test-Org/one' );
+        my @heads;
+        $deps->redefine( install_needed => sub ( $lib, $tree, @seen ) { push @asked, [ $lib, "$tree", @seen ]; push @heads, $spoke->git( q{-C}, "$tree", qw{rev-parse HEAD} ); return } );
+        @asked = ();
+        answer( { title => 't', summary => 's' }, commit => 1 );
+        my $cloned = run_job( spoke_fix => { item => \%item, repo => 'Test-Org/one', instructions => 'x' } );
+        my $at     = $tmp->child( qw{workspace work}, $cloned->{id}, qw{.deps Test-Org one} )->to_string;
+        is( [ $cloned->{state}, \@asked ], [ 'finished', [ [ "$harness", $at ] ] ],                                        'a clone of the agent gets what its spoke needs from a worktree of the worker, because the worker runs no git in that clone' ) or diag Mojo::Util::dumper $cloned->{result};
+        is( \@heads,                       [ $spoke->git( q{-C}, $spoke->mirror->to_string, qw{rev-parse origin/main} ) ], 'at the commit that the clone started from' );
+        ok( !-e $at, 'and that worktree is gone after the run' );
+    }
+    $deps->redefine( install_needed => sub ( $lib, $tree, @seen ) { push @asked, [ $lib, "$tree", @seen ]; return } );
+
+    @asked = ();
+    answer( { event => 'COMMENT', body => 'Fine.', comments => [] } );
+    my $forked = run_job( spoke_review => { item => { %item, kind => 'review', is_pr => 1, number => 9 }, repo => 'Test-Org/one', instructions => 'x' } );
+    is( [ $forked->{state}, \@asked ], [ 'finished', [] ], 'a review of a pull request from a fork installs nothing, because dzil would run the code of the fork as the worker' ) or diag Mojo::Util::dumper $forked->{result};
+    $state{pull} = { head => { sha => 'abc', ref => 'feature', repo => { full_name => 'Test-Org/one' } }, base => { ref => 'main' } };
+    answer( { event => 'COMMENT', body => 'Fine.', comments => [] } );
+    my $reviewed = run_job( spoke_review => { item => { %item, kind => 'review', is_pr => 1, number => 9 }, repo => 'Test-Org/one', instructions => 'x' } );
+    is( [ $reviewed->{state}, scalar @asked ], [ 'finished', 1 ], 'but a review of a branch of the spoke, whose tests the run may run, installs what it needs' );
+    delete $state{pull};
+
     ( @asked, @libs ) = ();
     chmod 0777, "$harness" or die "chmod $harness: $!";
     answer( { title => 't', summary => 's' }, commit => 1 );
