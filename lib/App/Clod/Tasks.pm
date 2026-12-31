@@ -3791,8 +3791,9 @@ sub harness_fix ( $job, $config, $args ) {
     my $issue_item = { repo => $repo, number => $issue->{number}, kind => 'fix', requester => $args->{by}, title => $HARNESS_TITLE };
     my $base       = default_branch( $gh, $repo );
     my $branch     = 'clod/' . $job->id . '-harness';
-    my $umask      = umask oct '0027';
-    my @out        = eval {
+
+    # A named sub, rather than one inline in the call, keeps the indentation of the block.
+    my $update = sub {    ## no critic (Subroutines::ProhibitSingleUseLexicalSubs)
         in_worktree(
             $job, $config, $repo,
             { branch => $branch, base => $base },
@@ -3855,10 +3856,7 @@ sub harness_fix ( $job, $config, $args ) {
             }
         );
     };
-    my $error = $@;
-    umask $umask;
-    die $error if $error;
-    return @out;
+    return App::Clod::Spoke::with_umask( oct '0027', $update );
 }
 
 =func harness_dropped

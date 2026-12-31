@@ -8,6 +8,7 @@ use warnings FATAL => 'all';
 use re '/aasx';
 
 use Config              ();
+use App::Clod::Spoke    ();
 use Config::Tiny        ();
 use IPC::Run            ();
 use List::Util          ();
@@ -56,12 +57,7 @@ my sub perlbrew_env ($root) {
 # Runs $code with umask 0027, so the group may read what it makes and not
 # change it, and puts the umask back, also when $code dies.
 my sub group_reads ($code) {
-    my $umask = umask oct '0027';
-    my @out;
-    my $ok = eval { @out = $code->(); 1 };
-    umask $umask;
-    die $@ if !$ok;
-    return @out;
+    return App::Clod::Spoke::with_umask( oct '0027', $code );
 }
 
 # Runs $code as group_reads does, holding the lock .lock in the perlbrew root
