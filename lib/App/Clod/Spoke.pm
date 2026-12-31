@@ -712,7 +712,7 @@ sub worktree ( $self, $dir, %opt ) {
     my $mirror = $self->fetch;
     $dir = Mojo::File->new($dir);
     $dir->dirname->make_path;
-    my $start = $opt{at} // ( $opt{pull} ? "origin/pr/$opt{pull}" : 'origin/' . ( $opt{detach} // $opt{existing} // $opt{base} ) );
+    my $start = start_point(%opt);
     my $add   = $opt{agent} ? sub (@how) { $self->clone( $dir, @how, $start ) } : sub (@how) { $self->git_as_owner( "$mirror", \undef, q{-C}, "$mirror", qw{worktree add}, @how, "$dir", $start ) };
     $self->locked(
         sub {
@@ -723,6 +723,24 @@ sub worktree ( $self, $dir, %opt ) {
     );
     $self->seal($dir) if !$opt{agent} && !defined $opt{detach};
     return $dir;
+}
+
+=func start_point
+
+C<(%opt)>, the options of L</worktree>.  The commit of the bare clone that
+L</worktree> checks out with C<%opt>: C<at> itself, C<origin/pr/$pull> for the
+head of a pull request, and otherwise the remote branch of C<detach>,
+C<existing> or C<base>.  So another worktree at the start of one that
+L</worktree> made is C<< worktree( $dir, at => start_point(%opt) ) >>.
+
+Returns Str, a name of the commit that git reads in the bare clone.
+
+    my $start = App::Clod::Spoke::start_point( branch => 'clod/42-fix', base => 'main' );
+
+=cut
+
+sub start_point (%opt) {
+    return $opt{at} // ( $opt{pull} ? "origin/pr/$opt{pull}" : 'origin/' . ( $opt{detach} // $opt{existing} // $opt{base} ) );
 }
 
 =method clone
