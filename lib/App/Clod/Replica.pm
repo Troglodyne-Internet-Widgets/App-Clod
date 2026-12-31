@@ -146,7 +146,8 @@ EOF
 # perl that evaluate mounted under /opt/replica/floor-perls, and the cpanm of
 # the perl of the worker in its bin, where perlbrew install-cpanm puts one.
 # The worker owns it and the agent may only read it, as prepare_floor_perl of
-# App::Clod::Tasks requires.
+# App::Clod::Tasks requires.  Its directories are setgid, as the workspace of
+# the host is, so what the worker installs into a perl keeps that group.
 my $PERLS = <<'EOF';
 root=$1
 shift
@@ -155,6 +156,7 @@ for name; do cp -a "/opt/replica/floor-perls/$name" "$root/perls/$name"; done
 if [ -e /opt/replica/perl/bin/cpanm ]; then cp /opt/replica/perl/bin/cpanm "$root/bin/cpanm"; fi
 chown -R clod:clod-agent "$root"
 chmod -R g-w,o-rwx "$root"
+find "$root" -type d -exec chmod g+s {} +
 EOF
 
 =func build
