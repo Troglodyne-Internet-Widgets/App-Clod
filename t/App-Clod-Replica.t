@@ -144,6 +144,8 @@ subtest 'evaluate' => sub {
     unlike( $start, qr{--network}, 'the container has the network, for the API of claude' );
     like( $start, qr{--volume\ \Q$program\E:/usr/local/bin/claude:ro}, 'and each program, read-only, on the PATH' );
     like( $seen,  qr{REPLICA_MODEL=test-model},                        'the setup of the agent gets the model' );
+    like( $seen,  qr{REPLICA_PERLBREW=\ },                             'and no perlbrew root, with no perl' );
+    unlike( $seen, qr{floor-perls}, 'and no perl goes into the container' );
     my $add     = index $seen, 'claude plugin marketplace add Owner/market';
     my $install = index $seen, 'claude plugin install one@market';
     ok( $add >= 0 && $install > $add, 'and claude adds each marketplace that the settings declare, then installs each plugin that they enable' );
@@ -156,6 +158,24 @@ subtest 'evaluate' => sub {
     my $kept = App::Clod::Replica::evaluate( "$fixture", "$out-kept", { token => 'the token', keep => 1 } );
     like( $kept->{container}, qr{\Aclod-replica-run-}, 'with keep, it names the container' );
     unlike( $log->slurp, qr{^rm\ }m, 'and leaves it running' );
+
+    # Perls of perlbrew, which say where they were built, as the prefix of a perl does.
+    my $brew = Mojo::File->new( "$tmp", 'brew' );
+    my @floor;
+    for my $at ( "$brew/perls/perl-5.40.9", "$brew/perls/perl-5.38.9", "$tmp/other/perls/perl-5.36.9", "$tmp/loose/perl-5.34.9" ) {
+        my $perl = Mojo::File->new( $at, 'bin' )->make_path->child('perl');
+        $perl->spew("#!/bin/sh\nprintf %s '$at'\n")->chmod( oct '0755' );
+        push @floor, $at;
+    }
+    $log->remove;
+    App::Clod::Replica::evaluate( "$fixture", "$out-perls", { token => 'the token', perls => [ @floor[ 0, 1 ] ] } );
+    my $with  = $log->slurp;
+    my ($run) = grep { m{\Arun\ } } split m{\n}, $with;
+    ok( index( $run, "--volume $floor[0]:/opt/replica/floor-perls/perl-5.40.9:ro" ) >= 0, 'each perl goes, read-only, into the container' );
+    like( $with, qr{^\ sh\ \Q$brew\E\ perl-5[.]40[.]9\ perl-5[.]38[.]9$}m, 'and the worker gets a copy of each, in the root where they were built' );
+    like( $with, qr{REPLICA_PERLBREW=\Q$brew\E\ },                         'which is the perlbrew root of clod.conf' );
+    is( dies { App::Clod::Replica::evaluate( "$fixture", "$out-two", { token => 'the token', perls => [ @floor[ 0, 2 ] ] } ) }, "$floor[2] is in the perlbrew root $tmp/other, and another perl is in $brew\n", 'it dies for perls of two roots' );
+    like( dies { App::Clod::Replica::evaluate( "$fixture", "$out-loose", { token => 'the token', perls => [ $floor[3] ] } ) }, qr{is\ not\ a\ perl\ of\ perlbrew}, 'and for a perl that is not in a perls directory' );
 };
 
 subtest 'pinned' => sub {

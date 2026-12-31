@@ -30,9 +30,9 @@ elsif ( $what eq 'replay' ) {
     exit( $failed ? 1 : 0 );
 }
 elsif ( $what eq 'eval' ) {
-    my $usage = "Usage: clod-replica eval [--program PATH ...] [--model MODEL] [--timeout SECONDS] [--keep] FIXTURE OUT < TOKEN\n";
-    my %how   = ( programs => [] );
-    Getopt::Long::GetOptionsFromArray( \@ARGV, 'program=s@' => $how{programs}, 'model=s' => \$how{model}, 'timeout=i' => \$how{timeout}, 'keep' => \$how{keep} ) or die $usage;
+    my $usage = "Usage: clod-replica eval [--program PATH ...] [--model MODEL] [--timeout SECONDS] [--perl PATH ...] [--keep] FIXTURE OUT < TOKEN\n";
+    my %how   = ( programs => [], perls => [] );
+    Getopt::Long::GetOptionsFromArray( \@ARGV, 'program=s@' => $how{programs}, 'perl=s@' => $how{perls}, 'model=s' => \$how{model}, 'timeout=i' => \$how{timeout}, 'keep' => \$how{keep} ) or die $usage;
     die $usage if @ARGV != 2;
 
     # Only the standard input matters, and is_interactive asks of the standard output too.
@@ -50,7 +50,7 @@ elsif ( $what eq 'eval' ) {
     warn "The container $result->{container} runs on.  Remove it with podman rm --force $result->{container}\n" if $result->{container};
 }
 else {
-    die "Usage: clod-replica build\n       clod-replica run FIXTURE\n       clod-replica replay [FIXTURE ...]\n       clod-replica eval [--program PATH ...] [--model MODEL] [--timeout SECONDS] [--keep] FIXTURE OUT < TOKEN\n";
+    die "Usage: clod-replica build\n       clod-replica run FIXTURE\n       clod-replica replay [FIXTURE ...]\n       clod-replica eval [--program PATH ...] [--model MODEL] [--timeout SECONDS] [--perl PATH ...] [--keep] FIXTURE OUT < TOKEN\n";
 }
 
 __END__
@@ -60,7 +60,7 @@ __END__
     clod-replica build
     clod-replica run FIXTURE
     clod-replica replay [FIXTURE ...]
-    clod-replica eval [--program PATH ...] [--model MODEL] [--timeout SECONDS] [--keep] FIXTURE OUT < TOKEN
+    clod-replica eval [--program PATH ...] [--model MODEL] [--timeout SECONDS] [--perl PATH ...] [--keep] FIXTURE OUT < TOKEN
 
 =head1 DESCRIPTION
 
@@ -84,10 +84,12 @@ the directory C<OUT>.  It reads the Claude token of the agent on its standard
 input, so that the token is in no argument list and in no transcript of the
 session that runs it, and dies when the standard input is a terminal.  Each
 C<--program> is a program for the agent, such as the path of C<claude>.
-C<--model>, C<--timeout> and C<--keep> are as C<evaluate> takes them.  It prints the task
+Each C<--perl> is a perl of perlbrew for the floor of a spoke, as C<perls>
+of C<evaluate>.  C<--model>, C<--timeout> and C<--keep> are as C<evaluate>
+takes them.  It prints the task
 and the state of each job, as JSON, and with C<--keep> it names the container on
 its standard error.
 
-    perl -Ilib script/clod-replica eval --program /bogus/bin/claude --program /bogus/bin/rtk t/data/evals/harness_fix /bogus/out < /bogus/token
+    perl -Ilib script/clod-replica eval --program /bogus/bin/claude --program /bogus/bin/rtk --perl /bogus/perlbrew/perls/perl-5.40.2 t/data/evals/harness_fix /bogus/out < /bogus/token
 
 =cut

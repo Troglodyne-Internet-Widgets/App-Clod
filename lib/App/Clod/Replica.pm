@@ -116,7 +116,8 @@ our @AS_AGENT = qw{setpriv --reuid clod-agent --regid clod-agent --init-groups e
 # from the fixture, the sources of the marketplaces that its settings declare
 # into /tmp/marketplaces, the plugins that they enable into /tmp/plugins, and
 # a clod.conf whose claude is the wrapper that reads the token, with the model
-# of REPLICA_MODEL, and that keeps the evidence of every job.
+# of REPLICA_MODEL, the perlbrew root of REPLICA_PERLBREW when it is set, and
+# that keeps the evidence of every job.
 my $AGENT = <<'EOF';
 if [ -d /fixture/agent ]; then cp -R /fixture/agent/. /opt/replica/agents/clod-agent/; fi
 chown -R clod-agent:clod-agent /opt/replica/agents/clod-agent
@@ -135,8 +136,25 @@ PERL5LIB=/opt/replica/perl5/lib/perl5 /opt/replica/perl/bin/perl -MMojo::File -M
     my $model = $ENV{REPLICA_MODEL};
     $base->{claude} = { %{ $base->{claude} // {} }, bin => q{/opt/replica/clod-claude.sh}, length $model ? ( model => $model ) : () };
     $base->{keep_evidence} = 1;
+    $base->{perlbrew_root} = $ENV{REPLICA_PERLBREW} if length $ENV{REPLICA_PERLBREW};
     $conf->spew( Mojo::Util::dumper($base) );
 '
+EOF
+
+# As root in the container, for evaluate: the root of perlbrew $1 at the path
+# where its perls were built, because their @INC names that path, with each
+# perl that evaluate mounted under /opt/replica/floor-perls, and the cpanm of
+# the perl of the worker in its bin, where perlbrew install-cpanm puts one.
+# The worker owns it and the agent may only read it, as prepare_floor_perl of
+# App::Clod::Tasks requires.
+my $PERLS = <<'EOF';
+root=$1
+shift
+mkdir -p "$root/perls" "$root/bin"
+for name; do cp -a "/opt/replica/floor-perls/$name" "$root/perls/$name"; done
+if [ -e /opt/replica/perl/bin/cpanm ]; then cp /opt/replica/perl/bin/cpanm "$root/bin/cpanm"; fi
+chown -R clod:clod-agent "$root"
+chmod -R g-w,o-rwx "$root"
 EOF
 
 =func build
@@ -261,6 +279,16 @@ The C<model> of C<claude> in F<clod.conf>, or undef for the default.
 
 Seconds that the jobs may take, default C<$JOB_TIMEOUT>.
 
+=item perls
+
+The paths of perls of perlbrew on the host, such as
+F<~/perl5/perlbrew/perls/perl-5.40.2>, for the floor of a spoke.  Each must
+be in the F<perls> directory of one perlbrew root, as its C<prefix> names it.
+Each goes, read-only, into the container, and a copy that the worker owns goes
+to the same path there, as C<perlbrew_root> in F<clod.conf>.  So
+L<App::Clod::Tasks/prepare_floor_perl> finds the perl built and builds none.
+The container cannot download the source of a perl, so it cannot build one.
+
 =item keep
 
 True to leave the container running after the jobs, for a person to look at
@@ -297,7 +325,8 @@ sub evaluate ( $fixture, $out, $how ) {
     $out = Mojo::File->new($out);
     die "$out is not empty\n" if -e $out && $out->list( { dir => 1, hidden => 1 } )->size;
     $out->make_path;
-    my @programs;
+    my ( $root, @perls ) = floor_perls( @{ $how->{perls} // [] } );
+    my @programs = map { ( '--volume', "$_->[1]:/opt/replica/floor-perls/$_->[0]:ro" ) } @perls;
     for my $program ( @{ $how->{programs} // [] } ) {
         my $path = Mojo::File->new($program);
         push @programs, '--volume', $path->realpath . ':/usr/local/bin/' . $path->basename . ':ro';
@@ -308,7 +337,8 @@ sub evaluate ( $fixture, $out, $how ) {
         $how->{keep},
         sub ( $name, $podman, $job ) {
             $podman->( { stdin => $token }, qw{exec -i}, $name, qw{sh -ec}, $TOKEN );
-            $podman->( {}, qw{exec -e}, 'REPLICA_MODEL=' . ( $how->{model} // q{} ), $name, qw{sh -ec}, $AGENT );
+            $podman->( {}, 'exec',      $name,                                       qw{sh -ec}, $PERLS,                                 'sh',  $root,      map { $_->[0] } @perls ) if @perls;
+            $podman->( {}, qw{exec -e}, 'REPLICA_MODEL=' . ( $how->{model} // q{} ), '-e',       'REPLICA_PERLBREW=' . ( $root // q{} ), $name, qw{sh -ec}, $AGENT );
             for my $market ( grep { m{\S} } split m{\n}, $podman->( {}, 'exec', $name, qw{cat /tmp/marketplaces} ) ) {
                 $podman->( { timeout => $TIMEOUT }, 'exec', $name, @AS_AGENT, qw{claude plugin marketplace add}, $market );
             }
@@ -328,6 +358,24 @@ sub evaluate ( $fixture, $out, $how ) {
     );
     $out->child('result.json')->spew( $JSON->encode($result) );
     return $result;
+}
+
+# The perlbrew root of the perls of perlbrew @paths, as the prefix of each
+# names it, then a pair for each: its name and its path.  Nothing for no path.
+# Dies when one is not in the perls directory of a root, or when two are in
+# different roots.
+sub floor_perls (@paths) {
+    my ( $root, @perls );
+    for my $path (@paths) {
+        my $prefix = Mojo::File->new( App::Clod::Deps::run( {}, "$path/bin/perl", '-MConfig', '-e', 'print $Config{prefix}' ) );
+        die "$path is not a perl of perlbrew, because its prefix $prefix is not in a perls directory\n" if $prefix->dirname->basename ne 'perls';
+        my $its = $prefix->dirname->dirname->to_string;
+        die "$path is in the perlbrew root $its, and another perl is in $root\n" if defined $root && $root ne $its;
+        $root = $its;
+        push @perls, [ $prefix->basename, "$path" ];
+    }
+    return if !@perls;
+    return ( $root, @perls );
 }
 
 # Runs $body in a container of the image for the fixture $fixture, with the
